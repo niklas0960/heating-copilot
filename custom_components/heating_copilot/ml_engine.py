@@ -66,7 +66,7 @@ class RoomMLState:
     # Online Linear Regression (SGD):
     # heat_slope = w_heat_base - w_heat_loss * max(0, T_in - T_out)
     w_heat_base: float = 1.4
-    w_heat_loss: float = 0.03
+    w_heat_loss: float = 0.015
     heat_samples: int = 0
 
     # cool_slope = -w_cool_loss * max(1, T_in - T_out) + w_cool_offset
