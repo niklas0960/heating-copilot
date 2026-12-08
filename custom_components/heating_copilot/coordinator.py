@@ -27,6 +27,7 @@ from .const import (
     CONF_ROOM_NAME,
     CONF_ROOM_POWERCALC,
     CONF_ROOM_WINDOW,
+    CONF_ROOM_WINDOWS,
     CONF_ROOMS,
     CONF_UNIT_PRICE,
     DEFAULT_KWH_PER_UNIT,
@@ -87,12 +88,17 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         for idx, cfg in enumerate(self.entry.data.get(CONF_ROOMS, [])):
             r_name = cfg[CONF_ROOM_NAME]
             r_id = f"{_slug(r_name)}_{idx}"
+            wins = list(cfg.get(CONF_ROOM_WINDOWS) or [])
+            if not wins and cfg.get(CONF_ROOM_WINDOW):
+                wins = [cfg[CONF_ROOM_WINDOW]]
+
             if r_id in saved_rooms:
                 room = RoomMLState.from_dict(saved_rooms[r_id])
                 room.name = r_name
                 room.climate_entity = cfg[CONF_ROOM_CLIMATE]
                 room.powercalc_entity = cfg.get(CONF_ROOM_POWERCALC, "") or ""
                 room.window_entity = cfg.get(CONF_ROOM_WINDOW, "") or ""
+                room.window_entities = wins
             else:
                 base = float(cfg.get(CONF_ROOM_BASELINE, 0.0))
                 curr = float(cfg.get(CONF_ROOM_CURRENT, 0.0))
@@ -102,6 +108,7 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     climate_entity=cfg[CONF_ROOM_CLIMATE],
                     powercalc_entity=cfg.get(CONF_ROOM_POWERCALC, "") or "",
                     window_entity=cfg.get(CONF_ROOM_WINDOW, "") or "",
+                    window_entities=wins,
                     baseline_reading=base,
                     last_booked_reading=curr,
                     pending_reading=curr,
@@ -201,10 +208,11 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             hvac_action = st.attributes.get("hvac_action")
             is_heating = hvac_action == "heating"
 
-            win_open = False
-            if room.window_entity:
-                w_st = self.hass.states.get(room.window_entity)
-                win_open = w_st is not None and w_st.state == "on"
+            win_ids = room.window_entities or ([room.window_entity] if room.window_entity else [])
+            win_open = any(
+                (w_st := self.hass.states.get(wid)) is not None and w_st.state == "on"
+                for wid in win_ids
+            )
 
             if is_heating:
                 room.heating_seconds_since_booking += dt_sec
