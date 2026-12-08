@@ -249,6 +249,10 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     room.last_temp = indoor_t
                     room.last_temp_ts = now_utc.isoformat()
 
+                if is_heating and not win_open and obs_slope is not None and obs_slope < -0.15:
+                    if target_t is not None and (target_t - indoor_t) >= 0.5:
+                        room.boiler_off_minutes_week += dt_min
+
                 room.train_physics_step(indoor_t, outdoor_t, is_heating, win_open, dt_min, obs_slope)
 
         snapshot = self._build_snapshot()
@@ -289,6 +293,7 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         monthly_prepay = float(self._opt(CONF_MONTHLY_PREPAYMENT, DEFAULT_MONTHLY_PREPAYMENT))
         kwh_per_unit = float(self._opt(CONF_KWH_PER_UNIT, DEFAULT_KWH_PER_UNIT))
         reminder_days = int(self._opt(CONF_REMINDER_DAYS, DEFAULT_REMINDER_DAYS))
+        day_of_year = max(1, now_utc.timetuple().tm_yday)
 
         total_units_booked = 0.0
         total_live_units = 0.0
@@ -298,6 +303,8 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         cost_rows: list[str] = []
         ml_rows: list[str] = []
         powercalc_rows: list[str] = []
+        detail_blocks: list[str] = []
+        room_costs_for_rank: list[tuple[float, str, float]] = []
         room_data: dict[str, dict[str, Any]] = {}
 
         for rid, room in self.rooms.items():
@@ -321,6 +328,7 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             live_est = live_hours * room.units_per_heating_hour if room.units_per_heating_hour > 0 else 0.0
             room_total_units = yearly_units + live_est
             room_cost_eur = round(room_total_units * unit_price, 2)
+            room_costs_for_rank.append((room_cost_eur, room.name, room.last_period_efficiency))
 
             total_units_booked += yearly_units
             total_live_units += live_est
@@ -338,6 +346,7 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             pc_target = f"{round(room.calibrated_watts)}W" if room.calibrated_watts > 0 else "Lernt"
 
             all_tips.extend(room.generate_tips(indoor_t, outdoor_t))
+            detail_blocks.append(room.detail_report(indoor_t, outdoor_t, unit_price))
 
             min_t = f"{room.learned_min_temp:.1f}" if room.learned_min_temp is not None else "–"
             max_t = f"{room.learned_max_temp:.1f}" if room.learned_max_temp is not None else "–"
@@ -374,12 +383,19 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         avg_progress = round(total_progress / num_rooms)
         total_units = total_units_booked + total_live_units
 
-        day_of_year = max(1, now_utc.timetuple().tm_yday)
         fixed_ytd = monthly_fixed * (day_of_year / 30.4375)
         prepaid_ytd = monthly_prepay * (day_of_year / 30.4375)
+        total_consumption_eur = max(0.01, sum(c for c, _, _ in room_costs_for_rank))
         cost_ytd = round((total_units * unit_price) + fixed_ytd, 2)
         balance_ytd = round(prepaid_ytd - cost_ytd, 2)
         annual_forecast = round((cost_ytd / day_of_year) * 365.0, 2)
+
+        eff_rows = ["| Raum | Kostenanteil | Sparpotenzial (-1°C/Mon) | Wetter-Effizienz |", "| :--- | :---: | :---: | :---: |"]
+        for r_eur, r_name, r_eff in sorted(room_costs_for_rank, reverse=True):
+            share = round((r_eur / total_consumption_eur) * 100)
+            save_1c = round(((r_eur / day_of_year) * 30.4375) * 0.07, 2)
+            eff_txt = f"{r_eff:.2f}" if r_eff > 0 else "–"
+            eff_rows.append(f"| **{r_name}** | {share}% | ~{save_1c:.2f} € | {eff_txt} |")
 
         cost_table = "| Raum | Einh. | Kosten | Aktiv |\n| :--- | :---: | :---: | :---: |\n" + "\n".join(cost_rows)
         ml_table = "| Raum | Lern | Dämm | +2°C | Min/Max |\n| :--- | :---: | :---: | :---: | :---: |\n" + "\n".join(ml_rows)
@@ -400,5 +416,7 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "cost_table": cost_table,
             "ml_table": ml_table,
             "powercalc_table": pc_table,
+            "ml_detail_markdown": "\n\n---\n\n".join(detail_blocks),
+            "efficiency_markdown": "\n".join(eff_rows),
             "rooms": room_data,
         }
