@@ -232,6 +232,8 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     room.window_open_start_temp = None
 
                 slope = st.attributes.get("temperature_slope")
+                if slope is None:
+                    slope = (st.attributes.get("specific_states") or {}).get("temperature_slope")
                 try:
                     obs_slope = float(slope) if slope is not None else None
                 except (TypeError, ValueError):
@@ -332,22 +334,22 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if room.powercalc_entity:
                 pc_st = self.hass.states.get(room.powercalc_entity)
                 if pc_st and pc_st.state not in ("unavailable", "unknown", "none"):
-                    pc_cur = f"{pc_st.state} W"
-            pc_target = f"{round(room.calibrated_watts)} W" if room.calibrated_watts > 0 else "Lernt noch"
+                    pc_cur = f"{pc_st.state}W"
+            pc_target = f"{round(room.calibrated_watts)}W" if room.calibrated_watts > 0 else "Lernt"
 
             all_tips.extend(room.generate_tips(indoor_t, outdoor_t))
 
-            min_t = f"{room.learned_min_temp:.1f}°C" if room.learned_min_temp is not None else "–"
-            max_t = f"{room.learned_max_temp:.1f}°C" if room.learned_max_temp is not None else "–"
+            min_t = f"{room.learned_min_temp:.1f}" if room.learned_min_temp is not None else "–"
+            max_t = f"{room.learned_max_temp:.1f}" if room.learned_max_temp is not None else "–"
 
             cost_rows.append(
-                f"| **{room.name}** | {round(room_total_units)} Einh. | {room_cost_eur:.2f} € | {live_hours:.1f} h |"
+                f"| **{room.name}** | {round(room_total_units)} | {room_cost_eur:.2f} € | {live_hours:.1f}h |"
             )
             ml_rows.append(
-                f"| **{room.name}** | {prog}% | {insul}/100 | {preheat} Min. (+2°C) | {min_t} / {max_t} |"
+                f"| **{room.name}** | {prog}% | {insul} | {preheat}m | {min_t}/{max_t} |"
             )
             powercalc_rows.append(
-                f"| **{room.name}** | {pc_cur} | **{pc_target}** | {room.units_per_heating_hour:.2f} Einh./h |"
+                f"| **{room.name}** | {pc_cur} | **{pc_target}** | {room.units_per_heating_hour:.2f}/h |"
             )
 
             room_data[rid] = {
@@ -379,9 +381,9 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         balance_ytd = round(prepaid_ytd - cost_ytd, 2)
         annual_forecast = round((cost_ytd / day_of_year) * 365.0, 2)
 
-        cost_table = "| Raum | Einheiten | Kosten | Aktive Woche |\n| :--- | :---: | :---: | :---: |\n" + "\n".join(cost_rows)
-        ml_table = "| Raum | Training | Daemmung | Vorlauf heute | Min / Max |\n| :--- | :---: | :---: | :---: | :---: |\n" + "\n".join(ml_rows)
-        pc_table = "| Raum | Powercalc aktuell | Korrektur-Empfehlung | Real-Rate |\n| :--- | :---: | :---: | :---: |\n" + "\n".join(powercalc_rows)
+        cost_table = "| Raum | Einh. | Kosten | Aktiv |\n| :--- | :---: | :---: | :---: |\n" + "\n".join(cost_rows)
+        ml_table = "| Raum | Lern | Dämm | +2°C | Min/Max |\n| :--- | :---: | :---: | :---: | :---: |\n" + "\n".join(ml_rows)
+        pc_table = "| Raum | Powercalc | Empfehlung | Rate |\n| :--- | :---: | :---: | :---: |\n" + "\n".join(powercalc_rows)
 
         if not all_tips:
             all_tips = ["🟢 Noch keine Abweichungen erkannt – dein aktueller Scheduler passt aktuell gut zu deinem Verhalten."]
