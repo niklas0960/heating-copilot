@@ -6,7 +6,8 @@ from typing import Any
 import voluptuous as vol
 
 from homeassistant import config_entries
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import callback
+from homeassistant.helpers import selector
 
 from .const import (
     CONF_KWH_PER_UNIT,
@@ -20,7 +21,7 @@ from .const import (
     CONF_ROOM_CURRENT,
     CONF_ROOM_NAME,
     CONF_ROOM_POWERCALC,
-    CONF_ROOM_WINDOW,
+    CONF_ROOM_WINDOWS,
     CONF_ROOMS,
     CONF_UNIT_PRICE,
     DEFAULT_KWH_PER_UNIT,
@@ -32,26 +33,17 @@ from .const import (
 )
 
 
-def _general_schema(hass: HomeAssistant, defaults: dict[str, Any]) -> vol.Schema:
-    temp_sensors = sorted(
-        eid
-        for eid in hass.states.async_entity_ids("sensor")
-        if (st := hass.states.get(eid)) and st.attributes.get("device_class") == "temperature"
+def _general_schema(defaults: dict[str, Any]) -> vol.Schema:
+    outdoor_key = (
+        vol.Required(CONF_OUTDOOR_SENSOR, default=defaults[CONF_OUTDOOR_SENSOR])
+        if defaults.get(CONF_OUTDOOR_SENSOR)
+        else vol.Required(CONF_OUTDOOR_SENSOR)
     )
-    if not temp_sensors:
-        temp_sensors = sorted(hass.states.async_entity_ids("sensor"))
-
-    default_outdoor = defaults.get(CONF_OUTDOOR_SENSOR)
-    if not default_outdoor:
-        default_outdoor = (
-            "sensor.aussentemperatur"
-            if "sensor.aussentemperatur" in temp_sensors
-            else (temp_sensors[0] if temp_sensors else "")
-        )
-
     return vol.Schema(
         {
-            vol.Required(CONF_OUTDOOR_SENSOR, default=default_outdoor): vol.In(temp_sensors) if temp_sensors else str,
+            outdoor_key: selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="sensor")
+            ),
             vol.Required(CONF_UNIT_PRICE, default=float(defaults.get(CONF_UNIT_PRICE, 0.1657))): vol.Coerce(float),
             vol.Required(CONF_MONTHLY_FIXED_COST, default=float(defaults.get(CONF_MONTHLY_FIXED_COST, DEFAULT_MONTHLY_FIXED_COST))): vol.Coerce(float),
             vol.Required(CONF_MONTHLY_PREPAYMENT, default=float(defaults.get(CONF_MONTHLY_PREPAYMENT, DEFAULT_MONTHLY_PREPAYMENT))): vol.Coerce(float),
@@ -62,38 +54,19 @@ def _general_schema(hass: HomeAssistant, defaults: dict[str, Any]) -> vol.Schema
     )
 
 
-def _room_schema(hass: HomeAssistant) -> vol.Schema:
-    climates = sorted(hass.states.async_entity_ids("climate"))
-    power_sensors = [""] + sorted(
-        eid
-        for eid in hass.states.async_entity_ids("sensor")
-        if (st := hass.states.get(eid))
-        and (
-            st.attributes.get("device_class") == "power"
-            or "power" in eid
-            or "leistung" in eid
-        )
-    )
-    window_sensors = [""] + sorted(
-        eid
-        for eid in hass.states.async_entity_ids("binary_sensor")
-        if (st := hass.states.get(eid))
-        and (
-            st.attributes.get("device_class") in ("door", "window", "opening", "garage_door")
-            or "oeffnungen" in eid
-            or "window" in eid
-            or "door" in eid
-            or "fenster" in eid
-            or "tur" in eid
-        )
-    )
-
+def _room_schema() -> vol.Schema:
     return vol.Schema(
         {
             vol.Required(CONF_ROOM_NAME): str,
-            vol.Required(CONF_ROOM_CLIMATE): vol.In(climates) if climates else str,
-            vol.Optional(CONF_ROOM_POWERCALC, default=""): vol.In(power_sensors),
-            vol.Optional(CONF_ROOM_WINDOW, default=""): vol.In(window_sensors),
+            vol.Required(CONF_ROOM_CLIMATE): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="climate")
+            ),
+            vol.Optional(CONF_ROOM_POWERCALC): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="sensor")
+            ),
+            vol.Optional(CONF_ROOM_WINDOWS, default=[]): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="binary_sensor", multiple=True)
+            ),
             vol.Required(CONF_ROOM_BASELINE, default=0.0): vol.Coerce(float),
             vol.Required(CONF_ROOM_CURRENT, default=0.0): vol.Coerce(float),
             vol.Optional("add_another", default=True): bool,
@@ -115,7 +88,7 @@ class HeatingCopilotConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             self._rooms = []
             return await self.async_step_room()
 
-        return self.async_show_form(step_id="user", data_schema=_general_schema(self.hass, {}))
+        return self.async_show_form(step_id="user", data_schema=_general_schema({}))
 
     async def async_step_room(self, user_input: dict[str, Any] | None = None):
         if not hasattr(self, "_rooms"):
@@ -133,7 +106,7 @@ class HeatingCopilotConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="room",
-            data_schema=_room_schema(self.hass),
+            data_schema=_room_schema(),
             description_placeholders={"count": str(len(self._rooms) + 1)},
         )
 
@@ -151,4 +124,4 @@ class HeatingCopilotOptionsFlow(config_entries.OptionsFlow):
             return self.async_create_entry(title="", data=user_input)
 
         current = {**self.config_entry.data, **self.config_entry.options}
-        return self.async_show_form(step_id="init", data_schema=_general_schema(self.hass, current))
+        return self.async_show_form(step_id="init", data_schema=_general_schema(current))
