@@ -1,0 +1,51 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Heizungs-Copilot & Techem einrichten",
+        "description": "Schritt 1: Abrechnungsdaten und Erinnerungen festlegen.",
+        "data": {
+          "outdoor_sensor": "Außentemperatur-Sensor",
+          "unit_price": "Preis pro Techem-Einheit (EUR, z. B. 0.1657)",
+          "monthly_fixed_cost": "Monatliche Fixkosten (Grundkosten + Gerätemiete in EUR)",
+          "monthly_prepayment": "Monatlicher Heizkosten-Abschlag (EUR)",
+          "kwh_per_unit": "Umrechnungsfaktor (kWh pro Techem-Einheit)",
+          "reminder_days": "Ablese-Erinnerung nach (Tagen)",
+          "notify_service": "Optional: Push-Dienst (z. B. notify.mobile_app_handy)"
+        }
+      },
+      "room": {
+        "title": "Raum {count} hinzufügen",
+        "description": "Verknüpfe dein Versatile Thermostat und trage die beiden Werte vom Techem-Display ein.",
+        "data": {
+          "name": "Raumname (z. B. Esszimmer)",
+          "climate_entity": "Versatile Thermostat (climate)",
+          "powercalc_entity": "Optional: Powercalc Leistungssensor (Watt)",
+          "window_entity": "Optional: Fenster-/Öffnungssensor",
+          "baseline_reading": "Stichtagsstand (letzte Abrechnung auf dem Display)",
+          "current_reading": "Aktueller Zählerstand heute",
+          "add_another": "Danach noch einen weiteren Raum hinzufügen"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "Heating Copilot ist bereits eingerichtet."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Abrechnung & Erinnerungen anpassen",
+        "data": {
+          "outdoor_sensor": "Außentemperatur-Sensor",
+          "unit_price": "Preis pro Techem-Einheit (EUR)",
+          "monthly_fixed_cost": "Monatliche Fixkosten (EUR)",
+          "monthly_prepayment": "Monatlicher Abschlag (EUR)",
+          "kwh_per_unit": "kWh pro Techem-Einheit",
+          "reminder_days": "Ablese-Erinnerung nach (Tagen)",
+          "notify_service": "Push-Dienst (leer = aus)"
+        }
+      }
+    }
+  }
+}
