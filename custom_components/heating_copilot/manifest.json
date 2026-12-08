@@ -8,5 +8,5 @@
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/niklas0960/heating-copilot/issues",
   "requirements": [],
-  "version": "1.0.8"
+  "version": "1.0.9"
 }
