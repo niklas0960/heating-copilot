@@ -42,6 +42,7 @@ class RoomMLState:
     climate_entity: str
     powercalc_entity: str = ""
     window_entity: str = ""
+    window_entities: list[str] = field(default_factory=list)
 
     # Techem meters
     baseline_reading: float = 0.0
