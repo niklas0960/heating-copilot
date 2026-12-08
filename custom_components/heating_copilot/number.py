@@ -20,15 +20,13 @@ async def async_setup_entry(
 ) -> None:
     coordinator: HeatingCopilotCoordinator = hass.data[DOMAIN][entry.entry_id]
     entities = [
-        TechemReadingInput(coordinator, entry, rid, r_data["name"])
-        for rid, r_data in coordinator.data.get("rooms", {}).items()
+        TechemReadingInput(coordinator, entry, rid, room.name)
+        for rid, room in coordinator.rooms.items()
     ]
     async_add_entities(entities)
 
 
 class TechemReadingInput(CoordinatorEntity[HeatingCopilotCoordinator], NumberEntity):
-    """Box input for current Techem display value."""
-
     _attr_has_entity_name = True
     _attr_name = "Aktueller Stand"
     _attr_icon = "mdi:numeric"
@@ -57,9 +55,9 @@ class TechemReadingInput(CoordinatorEntity[HeatingCopilotCoordinator], NumberEnt
 
     @property
     def native_value(self) -> float:
-        return float(
-            self.coordinator.data.get("rooms", {}).get(self._room_id, {}).get("pending_reading", 0.0)
-        )
+        if self._room_id in self.coordinator.rooms:
+            return float(self.coordinator.rooms[self._room_id].pending_reading)
+        return 0.0
 
     async def async_set_native_value(self, value: float) -> None:
         await self.coordinator.async_set_pending_reading(self._room_id, value)
