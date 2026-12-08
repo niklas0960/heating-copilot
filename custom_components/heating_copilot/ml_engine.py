@@ -1,4 +1,4 @@
-"""Local online machine learning and Techem calibration engine."""
+"""Local online machine learning, comfort guardrails, and scheduler advisor."""
 
 from __future__ import annotations
 
@@ -16,6 +16,62 @@ def _time_block_for_hour(hour: int) -> str:
         if start > end and (hour >= start or hour < end):
             return label
     return "Tag (10-17)"
+
+
+def detect_room_profile(name: str) -> str:
+    """Automatically classify room type from its name."""
+    low = name.lower()
+    if any(k in low for k in ("bad", "dusch", "wc", "toilette")):
+        return "bathroom"
+    if any(k in low for k in ("schlaf", "bett", "bed")):
+        return "bedroom"
+    if any(k in low for k in ("flur", "diele", "gang", "eingang")):
+        return "hallway"
+    if any(k in low for k in ("ess", "wohn", "kuech", "küch", "buero", "büro", "arbeit")):
+        return "living"
+    return "living"
+
+
+def comfort_floor_for_hour(profile: str, hour: int, is_active_slot: bool = True) -> float:
+    """Strict minimum comfort temperatures (prevents freezing or mould)."""
+    if profile == "bathroom":
+        if 5 <= hour < 10 and is_active_slot:
+            return 21.0
+        if 5 <= hour < 22 and is_active_slot:
+            return 20.0
+        return 17.5
+    if profile == "bedroom":
+        if 9 <= hour < 20 and is_active_slot:
+            return 17.5
+        return 16.0
+    if profile == "hallway":
+        if 5 <= hour < 8:
+            return 18.5
+        if 8 <= hour < 22 and is_active_slot:
+            return 17.5
+        return 16.0
+    # living / dining / office
+    if 7 <= hour < 22 and is_active_slot:
+        return 19.5
+    return 17.0
+
+
+def comfort_ceiling(profile: str) -> float:
+    """Sensible upper bound for suggestions."""
+    if profile == "bathroom":
+        return 23.5
+    if profile in ("bedroom", "hallway"):
+        return 21.0
+    return 22.5
+
+
+def profile_label_de(profile: str) -> str:
+    return {
+        "bathroom": "Bad (17,5–23,5 °C)",
+        "bedroom": "Schlafraum (16,0–21,0 °C)",
+        "hallway": "Flur (16,0–21,0 °C)",
+        "living": "Wohn-/Essraum (17,0–22,5 °C)",
+    }.get(profile, "Wohnraum")
 
 
 @dataclass
@@ -55,6 +111,7 @@ class RoomMLState:
     heating_seconds_total: float = 0.0
     underheat_minutes_week: float = 0.0
     boiler_off_minutes_week: float = 0.0
+    boiler_off_hours: dict[str, int] = field(default_factory=dict)
     ventilation_seconds_week: float = 0.0
     ventilation_temp_drop_week: float = 0.0
     delta_t_sum: float = 0.0
@@ -89,6 +146,10 @@ class RoomMLState:
     last_temp_ts: str | None = None
     window_open_start_temp: float | None = None
 
+    @property
+    def profile(self) -> str:
+        return detect_room_profile(self.name)
+
     def update_outdoor_span(self, outdoor_temp: float | None) -> None:
         if outdoor_temp is None:
             return
@@ -106,7 +167,6 @@ class RoomMLState:
         dt_minutes: float,
         observed_slope: float | None,
     ) -> None:
-        """Online SGD update on temperature dynamics."""
         if window_open or dt_minutes <= 0 or observed_slope is None:
             return
         if abs(observed_slope) > 6.0:
@@ -236,6 +296,7 @@ class RoomMLState:
         self.heating_seconds_since_booking = 0.0
         self.underheat_minutes_week = 0.0
         self.boiler_off_minutes_week = 0.0
+        self.boiler_off_hours = {}
         self.ventilation_seconds_week = 0.0
         self.ventilation_temp_drop_week = 0.0
         self.delta_t_sum = 0.0
@@ -267,52 +328,135 @@ class RoomMLState:
         )
 
         return (
-            f"**{self.name}** (`{bd['total']} %` trainiert)\n"
+            f"**{self.name}** · Schutzprofil: `{profile_label_de(self.profile)}` · `{bd['total']} %` trainiert\n"
             f"- Training: Heizen `{self.heat_samples}/80` ({bd['heat_pct']}%) · "
             f"Auskühlen `{self.cool_samples}/120` ({bd['cool_pct']}%) · "
             f"Wetter `{bd['weather_pct']}%` · Techem `{self.booking_count}/3` ({bd['techem_pct']}%)\n"
             f"- Physik heute: Aufheizen `+{h_rate:.2f} °C/h` · Abkühlen `{c_rate:.2f} °C/h` · "
             f"Vorlauf (+2°C): `{preheat} Min.` · Dämmung `{self.insulation_score()}/100`\n"
-            f"- Erlebtes Wetter: `{span_txt}` · Manuelle Eingriffe: `{fb_count}×` · "
+            f"- Wetter: `{span_txt}` · Manuelle Eingriffe: `{fb_count}×` · "
             f"Lüften: `{vent_min} Min.` (`-{self.ventilation_temp_drop_week:.1f} °C`, ~`{vent_eur:.2f} €`)"
         )
 
-    def generate_tips(self, indoor_temp: float, outdoor_temp: float) -> list[str]:
+    def analyze_schedules(
+        self,
+        schedules: list[dict[str, Any]],
+        indoor_temp: float,
+        outdoor_temp: float,
+    ) -> tuple[list[str], list[str]]:
+        """Compare real Scheduler slots with learned room physics & comfort guardrails."""
         tips: list[str] = []
+        summary_lines: list[str] = []
+        prof = self.profile
+        ceil_t = comfort_ceiling(prof)
+
+        for sched in schedules:
+            days_txt = ", ".join(sched.get("weekdays") or ["täglich"])
+            slots = sched.get("slots", [])
+            if not slots:
+                continue
+
+            slot_strs = [f"`{s['start']}–{s['stop']}` **{s['temp']}°C**" for s in slots if s.get("temp") is not None]
+            nxt = sched.get("next_trigger_str", "–")
+            summary_lines.append(
+                f"**{self.name}** ({days_txt}, nächster Schaltpunkt: {nxt}):\n" + " → ".join(slot_strs)
+            )
+
+            # 1. Check heat-up transitions against learned preheat duration
+            for idx in range(1, len(slots)):
+                prev_s = slots[idx - 1]
+                cur_s = slots[idx]
+                p_t = prev_s.get("temp")
+                c_t = cur_s.get("temp")
+                if p_t is not None and c_t is not None and (c_t - p_t) >= 1.5 and self.heat_samples >= 15:
+                    needed_min = self.predicted_preheat_minutes(p_t, c_t, outdoor_temp)
+                    sh, sm = map(int, cur_s["start"].split(":"))
+                    start_total = sh * 60 + sm
+                    # Compare typical 20-min expectation vs actual physics
+                    if needed_min >= 30 and self.underheat_minutes_week > 30:
+                        suggest_total = max(0, start_total - min(25, needed_min - 20))
+                        tips.append(
+                            f"⏱️ **Scheduler {self.name} ({days_txt} `{cur_s['start']}` → {c_t}°C)**: "
+                            f"Bei {outdoor_temp:.1f}°C braucht der Sprung (+{c_t - p_t:.1f}°C) ca. **{needed_min} Min.** "
+                            f"Start auf **`{suggest_total // 60:02d}:{suggest_total % 60:02d} Uhr`** vorziehen."
+                        )
+                    elif needed_min <= 12 and (start_total % 60) in (30, 40) and self.underheat_minutes_week < 15:
+                        suggest_total = start_total + 10
+                        tips.append(
+                            f"💰 **Scheduler {self.name} ({days_txt} `{cur_s['start']}` → {c_t}°C)**: "
+                            f"Raum heizt heute sehr schnell (`{needed_min} Min.`). Start auf "
+                            f"**`{suggest_total // 60:02d}:{suggest_total % 60:02d} Uhr`** schieben spart Energie ohne Komfortverlust."
+                        )
+
+            # 2. Match user feedback against exact active slots (strictly respecting comfort floors!)
+            for cur_s in slots:
+                c_t = cur_s.get("temp")
+                if c_t is None:
+                    continue
+                sh = int(cur_s["start"].split(":")[0])
+                eh = int(cur_s["stop"].split(":")[0])
+                eh = 24 if eh == 0 else eh
+
+                slot_deltas: list[float] = []
+                for fb in self.feedback_history[-60:]:
+                    fb_h = datetime.fromisoformat(fb["timestamp"]).hour
+                    if (sh <= fb_h < eh) or (sh > eh and (fb_h >= sh or fb_h < eh)):
+                        slot_deltas.append(float(fb["new_temp"]) - float(fb["old_temp"]))
+
+                if len(slot_deltas) >= 2:
+                    avg_d = sum(slot_deltas) / len(slot_deltas)
+                    floor_t = comfort_floor_for_hour(prof, sh, is_active_slot=(c_t >= 18.5))
+                    if avg_d <= -0.4:
+                        new_sug = round(max(floor_t, c_t - 0.5) * 2) / 2
+                        if new_sug < c_t:
+                            tips.append(
+                                f"💡 **Scheduler {self.name} (`{cur_s['start']}–{cur_s['stop']}`, {days_txt})**: "
+                                f"Du hast hier {len(slot_deltas)}× runtergeregelt → von `{c_t}°C` auf **`{new_sug}°C`** "
+                                f"senken *(Schutz-Untergrenze: {floor_t}°C)*."
+                            )
+                        else:
+                            tips.append(
+                                f"🛡️ **Scheduler {self.name} (`{cur_s['start']}–{cur_s['stop']}`)**: "
+                                f"Bleibt bei `{c_t}°C`, da sonst deine Komfort-/Schimmelgrenze (`{floor_t}°C`) unterschritten wird."
+                            )
+                    elif avg_d >= 0.4:
+                        new_sug = round(min(ceil_t, c_t + 0.5) * 2) / 2
+                        if new_sug > c_t:
+                            tips.append(
+                                f"🔥 **Scheduler {self.name} (`{cur_s['start']}–{cur_s['stop']}`, {days_txt})**: "
+                                f"Du hast hier {len(slot_deltas)}× hochgedreht → für Komfort auf **`{new_sug}°C`** erhöhen."
+                            )
+
+                # 3. Check if slot hits dead boiler hours
+                dead_mins = sum(
+                    self.boiler_off_hours.get(f"{h:02d}", 0)
+                    for h in range(sh, min(24, eh))
+                )
+                if dead_mins >= 45 and c_t > comfort_floor_for_hour(prof, sh, is_active_slot=False) + 0.5:
+                    safe_low = comfort_floor_for_hour(prof, sh, is_active_slot=False)
+                    tips.append(
+                        f"⏳ **Scheduler {self.name} (`{cur_s['start']}–{cur_s['stop']}`)**: "
+                        f"{dead_mins} Min. Heiz-Versuch ohne Wärmezuwachs erkannt (Therme vermutlich aus) → "
+                        f"auf Spar-Untergrenze **`{safe_low}°C`** absenken."
+                    )
+
+        return tips, summary_lines
+
+    def generate_tips(
+        self,
+        indoor_temp: float,
+        outdoor_temp: float,
+        schedules: list[dict[str, Any]] | None = None,
+    ) -> tuple[list[str], list[str]]:
+        tips: list[str] = []
+        sched_lines: list[str] = []
 
         if self.anomaly_warning:
             tips.append(f"🚨 {self.anomaly_warning}")
 
-        by_block: dict[str, list[float]] = {}
-        for fb in self.feedback_history[-40:]:
-            by_block.setdefault(fb["block"], []).append(float(fb["new_temp"]) - float(fb["old_temp"]))
-
-        for block, deltas in by_block.items():
-            if len(deltas) >= 2:
-                avg_d = sum(deltas) / len(deltas)
-                if avg_d <= -0.4:
-                    tips.append(
-                        f"💡 **{self.name} ({block})**: Du hast {len(deltas)}× im Schnitt "
-                        f"**{avg_d:+.1f} °C** runtergedreht → Scheduler in diesem Block um **0,5 °C senken**."
-                    )
-                elif avg_d >= 0.4:
-                    tips.append(
-                        f"🔥 **{self.name} ({block})**: Du hast {len(deltas)}× im Schnitt "
-                        f"**{avg_d:+.1f} °C** hochgedreht → Scheduler um **0,5 °C anheben**."
-                    )
-
-        if self.underheat_minutes_week > 60:
-            lead = self.predicted_preheat_minutes(indoor_temp, indoor_temp + 2.0, outdoor_temp)
-            tips.append(
-                f"⏱️ **{self.name}**: Hing diese Woche {round(self.underheat_minutes_week)} Min. unter Ziel → "
-                f"Scheduler-Start ca. **{lead} Min.** vorverlegen."
-            )
-
-        if self.boiler_off_minutes_week > 45:
-            tips.append(
-                f"⏳ **{self.name}**: Heizte {round(self.boiler_off_minutes_week)} Min. bei geschlossenem Fenster, "
-                "während der Raum trotzdem abkühlte → Wahrscheinlich war die Haus-Therme aus (Nachtabsenkung)!"
-            )
+        if schedules:
+            s_tips, sched_lines = self.analyze_schedules(schedules, indoor_temp, outdoor_temp)
+            tips.extend(s_tips)
 
         if self.ventilation_temp_drop_week >= 3.0:
             tips.append(
@@ -320,7 +464,7 @@ class RoomMLState:
                 "(kuerzer stosslueften spart Einheiten)."
             )
 
-        return tips
+        return tips, sched_lines
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
