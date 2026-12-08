@@ -29,49 +29,60 @@ from .const import (
     DEFAULT_MONTHLY_PREPAYMENT,
     DEFAULT_NOTIFY_SERVICE,
     DEFAULT_REMINDER_DAYS,
-    DEFAULT_UNIT_PRICE,
     DOMAIN,
 )
 
 
 def _general_schema(defaults: dict[str, Any]) -> vol.Schema:
+    outdoor_key = (
+        vol.Required(CONF_OUTDOOR_SENSOR, default=defaults[CONF_OUTDOOR_SENSOR])
+        if defaults.get(CONF_OUTDOOR_SENSOR)
+        else vol.Required(CONF_OUTDOOR_SENSOR)
+    )
     return vol.Schema(
         {
-            vol.Required(
-                CONF_OUTDOOR_SENSOR,
-                default=defaults.get(CONF_OUTDOOR_SENSOR) or vol.UNDEFINED,
-            ): selector.EntitySelector(
-                selector.EntitySelectorConfig(domain="sensor", device_class="temperature")
+            outdoor_key: selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="sensor")
             ),
             vol.Required(
                 CONF_UNIT_PRICE,
-                default=float(defaults.get(CONF_UNIT_PRICE, DEFAULT_UNIT_PRICE)),
+                default=float(defaults.get(CONF_UNIT_PRICE, 0.1657)),
             ): selector.NumberSelector(
-                selector.NumberSelectorConfig(min=0.01, max=2.0, step=0.0001, mode=selector.NumberSelectorMode.BOX)
+                selector.NumberSelectorConfig(
+                    min=0.01, max=2.0, step=0.0001, mode=selector.NumberSelectorMode.BOX
+                )
             ),
             vol.Required(
                 CONF_MONTHLY_FIXED_COST,
                 default=float(defaults.get(CONF_MONTHLY_FIXED_COST, DEFAULT_MONTHLY_FIXED_COST)),
             ): selector.NumberSelector(
-                selector.NumberSelectorConfig(min=0.0, max=500.0, step=0.5, mode=selector.NumberSelectorMode.BOX)
+                selector.NumberSelectorConfig(
+                    min=0.0, max=500.0, step=0.5, mode=selector.NumberSelectorMode.BOX
+                )
             ),
             vol.Required(
                 CONF_MONTHLY_PREPAYMENT,
                 default=float(defaults.get(CONF_MONTHLY_PREPAYMENT, DEFAULT_MONTHLY_PREPAYMENT)),
             ): selector.NumberSelector(
-                selector.NumberSelectorConfig(min=0.0, max=1000.0, step=1.0, mode=selector.NumberSelectorMode.BOX)
+                selector.NumberSelectorConfig(
+                    min=0.0, max=1000.0, step=1.0, mode=selector.NumberSelectorMode.BOX
+                )
             ),
             vol.Required(
                 CONF_KWH_PER_UNIT,
                 default=float(defaults.get(CONF_KWH_PER_UNIT, DEFAULT_KWH_PER_UNIT)),
             ): selector.NumberSelector(
-                selector.NumberSelectorConfig(min=0.5, max=10.0, step=0.1, mode=selector.NumberSelectorMode.BOX)
+                selector.NumberSelectorConfig(
+                    min=0.5, max=10.0, step=0.1, mode=selector.NumberSelectorMode.BOX
+                )
             ),
             vol.Required(
                 CONF_REMINDER_DAYS,
                 default=int(defaults.get(CONF_REMINDER_DAYS, DEFAULT_REMINDER_DAYS)),
             ): selector.NumberSelector(
-                selector.NumberSelectorConfig(min=1, max=31, step=1, mode=selector.NumberSelectorMode.BOX)
+                selector.NumberSelectorConfig(
+                    min=1, max=31, step=1, mode=selector.NumberSelectorMode.BOX
+                )
             ),
             vol.Optional(
                 CONF_NOTIFY_SERVICE,
@@ -95,10 +106,14 @@ def _room_schema() -> vol.Schema:
                 selector.EntitySelectorConfig(domain="binary_sensor")
             ),
             vol.Required(CONF_ROOM_BASELINE, default=0.0): selector.NumberSelector(
-                selector.NumberSelectorConfig(min=0.0, max=999999.0, step=1.0, mode=selector.NumberSelectorMode.BOX)
+                selector.NumberSelectorConfig(
+                    min=0.0, max=999999.0, step=1.0, mode=selector.NumberSelectorMode.BOX
+                )
             ),
             vol.Required(CONF_ROOM_CURRENT, default=0.0): selector.NumberSelector(
-                selector.NumberSelectorConfig(min=0.0, max=999999.0, step=1.0, mode=selector.NumberSelectorMode.BOX)
+                selector.NumberSelectorConfig(
+                    min=0.0, max=999999.0, step=1.0, mode=selector.NumberSelectorMode.BOX
+                )
             ),
             vol.Optional("add_another", default=True): bool,
         }
@@ -110,21 +125,23 @@ class HeatingCopilotConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     VERSION = 1
 
-    def __init__(self) -> None:
-        self._general: dict[str, Any] = {}
-        self._rooms: list[dict[str, Any]] = []
-
     async def async_step_user(self, user_input: dict[str, Any] | None = None):
         await self.async_set_unique_id(DOMAIN)
         self._abort_if_unique_id_configured()
 
         if user_input is not None:
             self._general = user_input
+            self._rooms = []
             return await self.async_step_room()
 
         return self.async_show_form(step_id="user", data_schema=_general_schema({}))
 
     async def async_step_room(self, user_input: dict[str, Any] | None = None):
+        if not hasattr(self, "_rooms"):
+            self._rooms = []
+        if not hasattr(self, "_general"):
+            self._general = {}
+
         if user_input is not None:
             add_another = bool(user_input.pop("add_another", False))
             self._rooms.append(user_input)
