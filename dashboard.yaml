@@ -83,7 +83,7 @@ views:
             content: >
               {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'powercalc_table') or 'Nach 1-2 Ablesungen erscheinen hier die echten Watt-Werte.' }}
 
-  - title: ML-Gehirn & Tipps
+ - title: ML-Gehirn & Tipps
     path: ml-gehirn
     icon: mdi:brain
     type: sections
@@ -127,9 +127,13 @@ views:
             heading_style: title
             icon: mdi:lightbulb-on
           - type: markdown
-            title: Aktuelle Empfehlungen für deinen Scheduler
+            title: Konkrete Anpassungen für deinen Scheduler
             content: >
               {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'tips_markdown') or 'Analysiere...' }}
+          - type: markdown
+            title: Aktive Scheduler-Pläne & nächster Schaltpunkt
+            content: >
+              {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'scheduler_markdown') or 'Lese Zeitpläne...' }}
           - type: markdown
             title: Hauptfresser & 1-°C-Sparhebel
             content: >
