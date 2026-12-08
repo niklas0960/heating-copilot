@@ -33,16 +33,25 @@ from .const import (
 
 
 def _general_schema(hass: HomeAssistant, defaults: dict[str, Any]) -> vol.Schema:
-    sensors = sorted(hass.states.async_entity_ids("sensor"))
+    temp_sensors = sorted(
+        eid
+        for eid in hass.states.async_entity_ids("sensor")
+        if (st := hass.states.get(eid)) and st.attributes.get("device_class") == "temperature"
+    )
+    if not temp_sensors:
+        temp_sensors = sorted(hass.states.async_entity_ids("sensor"))
+
     default_outdoor = defaults.get(CONF_OUTDOOR_SENSOR)
     if not default_outdoor:
-        default_outdoor = "sensor.aussentemperatur" if "sensor.aussentemperatur" in sensors else (sensors[0] if sensors else "")
-
-    outdoor_field = vol.In(sensors) if sensors else str
+        default_outdoor = (
+            "sensor.aussentemperatur"
+            if "sensor.aussentemperatur" in temp_sensors
+            else (temp_sensors[0] if temp_sensors else "")
+        )
 
     return vol.Schema(
         {
-            vol.Required(CONF_OUTDOOR_SENSOR, default=default_outdoor): outdoor_field,
+            vol.Required(CONF_OUTDOOR_SENSOR, default=default_outdoor): vol.In(temp_sensors) if temp_sensors else str,
             vol.Required(CONF_UNIT_PRICE, default=float(defaults.get(CONF_UNIT_PRICE, 0.1657))): vol.Coerce(float),
             vol.Required(CONF_MONTHLY_FIXED_COST, default=float(defaults.get(CONF_MONTHLY_FIXED_COST, DEFAULT_MONTHLY_FIXED_COST))): vol.Coerce(float),
             vol.Required(CONF_MONTHLY_PREPAYMENT, default=float(defaults.get(CONF_MONTHLY_PREPAYMENT, DEFAULT_MONTHLY_PREPAYMENT))): vol.Coerce(float),
@@ -55,15 +64,36 @@ def _general_schema(hass: HomeAssistant, defaults: dict[str, Any]) -> vol.Schema
 
 def _room_schema(hass: HomeAssistant) -> vol.Schema:
     climates = sorted(hass.states.async_entity_ids("climate"))
-    sensors = ["", *sorted(hass.states.async_entity_ids("sensor"))]
-    binaries = ["", *sorted(hass.states.async_entity_ids("binary_sensor"))]
+    power_sensors = [""] + sorted(
+        eid
+        for eid in hass.states.async_entity_ids("sensor")
+        if (st := hass.states.get(eid))
+        and (
+            st.attributes.get("device_class") == "power"
+            or "power" in eid
+            or "leistung" in eid
+        )
+    )
+    window_sensors = [""] + sorted(
+        eid
+        for eid in hass.states.async_entity_ids("binary_sensor")
+        if (st := hass.states.get(eid))
+        and (
+            st.attributes.get("device_class") in ("door", "window", "opening", "garage_door")
+            or "oeffnungen" in eid
+            or "window" in eid
+            or "door" in eid
+            or "fenster" in eid
+            or "tur" in eid
+        )
+    )
 
     return vol.Schema(
         {
             vol.Required(CONF_ROOM_NAME): str,
             vol.Required(CONF_ROOM_CLIMATE): vol.In(climates) if climates else str,
-            vol.Optional(CONF_ROOM_POWERCALC, default=""): vol.In(sensors),
-            vol.Optional(CONF_ROOM_WINDOW, default=""): vol.In(binaries),
+            vol.Optional(CONF_ROOM_POWERCALC, default=""): vol.In(power_sensors),
+            vol.Optional(CONF_ROOM_WINDOW, default=""): vol.In(window_sensors),
             vol.Required(CONF_ROOM_BASELINE, default=0.0): vol.Coerce(float),
             vol.Required(CONF_ROOM_CURRENT, default=0.0): vol.Coerce(float),
             vol.Optional("add_another", default=True): bool,
