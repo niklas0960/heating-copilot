@@ -54,8 +54,8 @@ async def async_setup_entry(
         ),
     ]
 
-    for rid, r_data in coordinator.data.get("rooms", {}).items():
-        r_name = r_data["name"]
+    for rid, room in coordinator.rooms.items():
+        r_name = room.name
         entities.extend(
             [
                 CopilotRoomSensor(
@@ -93,8 +93,6 @@ async def async_setup_entry(
 
 
 class CopilotGlobalSensor(CoordinatorEntity[HeatingCopilotCoordinator], SensorEntity):
-    """Global summary sensor."""
-
     _attr_has_entity_name = True
 
     def __init__(
@@ -127,11 +125,13 @@ class CopilotGlobalSensor(CoordinatorEntity[HeatingCopilotCoordinator], SensorEn
 
     @property
     def native_value(self) -> Any:
+        if not self.coordinator.data:
+            return None
         return self.coordinator.data.get(self._key)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
-        if not self._include_reports:
+        if not self._include_reports or not self.coordinator.data:
             return None
         return {
             "tips_markdown": self.coordinator.data.get("tips_markdown", ""),
@@ -145,8 +145,6 @@ class CopilotGlobalSensor(CoordinatorEntity[HeatingCopilotCoordinator], SensorEn
 
 
 class CopilotRoomSensor(CoordinatorEntity[HeatingCopilotCoordinator], SensorEntity):
-    """Per-room sensor."""
-
     _attr_has_entity_name = True
 
     def __init__(
@@ -181,4 +179,7 @@ class CopilotRoomSensor(CoordinatorEntity[HeatingCopilotCoordinator], SensorEnti
 
     @property
     def native_value(self) -> Any:
-        return self.coordinator.data.get("rooms", {}).get(self._room_id, {}).get(self._key)
+        if not self.coordinator.data:
+            return None
+        rooms = self.coordinator.data.get("rooms", {})
+        return rooms.get(self._room_id, {}).get(self._key)
