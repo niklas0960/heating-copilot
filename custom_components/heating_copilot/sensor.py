@@ -138,6 +138,8 @@ class CopilotGlobalSensor(CoordinatorEntity[HeatingCopilotCoordinator], SensorEn
             "cost_table": self.coordinator.data.get("cost_table", ""),
             "ml_table": self.coordinator.data.get("ml_table", ""),
             "powercalc_table": self.coordinator.data.get("powercalc_table", ""),
+            "ml_detail_markdown": self.coordinator.data.get("ml_detail_markdown", ""),
+            "efficiency_markdown": self.coordinator.data.get("efficiency_markdown", ""),
         }
 
 
