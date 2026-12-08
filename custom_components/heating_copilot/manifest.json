@@ -1,0 +1,12 @@
+{
+  "domain": "heating_copilot",
+  "name": "Heating Copilot & Techem Manager",
+  "after_dependencies": ["matter", "versatile_thermostat"],
+  "codeowners": ["@dein-github-name"],
+  "config_flow": true,
+  "documentation": "https://github.com/dein-github-name/heating-copilot",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/dein-github-name/heating-copilot/issues",
+  "requirements": [],
+  "version": "1.0.0"
+}
