@@ -473,4 +473,8 @@ class RoomMLState:
     def from_dict(cls, data: dict[str, Any]) -> RoomMLState:
         valid = {f for f in cls.__dataclass_fields__}
         filtered = {k: v for k, v in data.items() if k in valid}
+        # Backwards-compatibility defaults
+        filtered.setdefault("boiler_off_hours", {})
+        filtered.setdefault("boiler_off_minutes_week", 0.0)
+        filtered.setdefault("window_entities", [])
         return cls(**filtered)
