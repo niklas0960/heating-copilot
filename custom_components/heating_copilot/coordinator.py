@@ -182,6 +182,70 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         await self._async_save_storage()
         self.async_set_updated_data(self._build_snapshot())
 
+    def _get_live_schedules_by_climate(self) -> dict[str, list[dict[str, Any]]]:
+        """Scan active switch.schedule_* entities in Home Assistant."""
+        result: dict[str, list[dict[str, Any]]] = {}
+        for s_id in self.hass.states.async_entity_ids("switch"):
+            if not s_id.startswith("switch.schedule_"):
+                continue
+            st = self.hass.states.get(s_id)
+            if not st or st.state != "on":
+                continue
+
+            attrs = st.attributes
+            actions = attrs.get("actions") or []
+            target_climates: set[str] = set()
+            target_temp: float | None = None
+
+            for act in actions:
+                e_id = act.get("entity_id")
+                if e_id:
+                    target_climates.add(e_id)
+                s_data = act.get("service_data") or {}
+                if "temperature" in s_data:
+                    try:
+                        target_temp = float(s_data["temperature"])
+                    except (TypeError, ValueError):
+                        pass
+
+            raw_slots = attrs.get("timeslots") or []
+            slots: list[dict[str, Any]] = []
+            for slot in raw_slots:
+                start_s = slot.get("start", "00:00:00")[:5]
+                stop_s = slot.get("stop", "00:00:00")[:5]
+                t_val = target_temp
+                for s_act in slot.get("actions") or []:
+                    s_data = s_act.get("service_data") or {}
+                    if "temperature" in s_data:
+                        try:
+                            t_val = float(s_data["temperature"])
+                        except (TypeError, ValueError):
+                            pass
+                slots.append({"start": start_s, "stop": stop_s, "temp": t_val})
+
+            nxt_str = "–"
+            nxt_trigger = attrs.get("next_trigger")
+            if nxt_trigger:
+                try:
+                    nxt_dt = dt_util.parse_datetime(str(nxt_trigger))
+                    if nxt_dt:
+                        nxt_str = dt_util.as_local(nxt_dt).strftime("%a %H:%M")
+                except Exception:
+                    pass
+
+            entry = {
+                "entity_id": s_id,
+                "name": attrs.get("friendly_name") or s_id,
+                "weekdays": attrs.get("weekdays") or ["täglich"],
+                "slots": slots,
+                "next_trigger_str": nxt_str,
+            }
+
+            for c_id in target_climates:
+                result.setdefault(c_id, []).append(entry)
+
+        return result
+
     async def _async_update_data(self) -> dict[str, Any]:
         """60s tick: count heating hours, run online SGD training, check reminders."""
         now_utc = dt_util.utcnow()
@@ -189,6 +253,7 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._last_tick = now_utc
         dt_min = dt_sec / 60.0
         outdoor_t = self._get_outdoor_temp()
+        cur_hour_str = f"{dt_util.as_local(now_utc).hour:02d}"
 
         for room in self.rooms.values():
             st = self.hass.states.get(room.climate_entity)
@@ -252,6 +317,9 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if is_heating and not win_open and obs_slope is not None and obs_slope < -0.15:
                     if target_t is not None and (target_t - indoor_t) >= 0.5:
                         room.boiler_off_minutes_week += dt_min
+                        room.boiler_off_hours[cur_hour_str] = (
+                            room.boiler_off_hours.get(cur_hour_str, 0) + round(dt_min)
+                        )
 
                 room.train_physics_step(indoor_t, outdoor_t, is_heating, win_open, dt_min, obs_slope)
 
@@ -295,6 +363,8 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         reminder_days = int(self._opt(CONF_REMINDER_DAYS, DEFAULT_REMINDER_DAYS))
         day_of_year = max(1, now_utc.timetuple().tm_yday)
 
+        live_schedules = self._get_live_schedules_by_climate()
+
         total_units_booked = 0.0
         total_live_units = 0.0
         total_progress = 0
@@ -304,6 +374,7 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         ml_rows: list[str] = []
         powercalc_rows: list[str] = []
         detail_blocks: list[str] = []
+        schedule_blocks: list[str] = []
         room_costs_for_rank: list[tuple[float, str, float]] = []
         room_data: dict[str, dict[str, Any]] = {}
 
@@ -345,7 +416,12 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     pc_cur = f"{pc_st.state}W"
             pc_target = f"{round(room.calibrated_watts)}W" if room.calibrated_watts > 0 else "Lernt"
 
-            all_tips.extend(room.generate_tips(indoor_t, outdoor_t))
+            room_scheds = live_schedules.get(room.climate_entity, [])
+            r_tips, r_sched_lines = room.generate_tips(indoor_t, outdoor_t, room_scheds)
+            all_tips.extend(r_tips)
+            if r_sched_lines:
+                schedule_blocks.extend(r_sched_lines)
+
             detail_blocks.append(room.detail_report(indoor_t, outdoor_t, unit_price))
 
             min_t = f"{room.learned_min_temp:.1f}" if room.learned_min_temp is not None else "–"
@@ -363,6 +439,7 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
             room_data[rid] = {
                 "name": room.name,
+                "profile": room.profile,
                 "pending_reading": room.pending_reading,
                 "last_booked": room.last_booked_reading,
                 "yearly_units": round(room_total_units, 1),
@@ -402,7 +479,11 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         pc_table = "| Raum | Powercalc | Empfehlung | Rate |\n| :--- | :---: | :---: | :---: |\n" + "\n".join(powercalc_rows)
 
         if not all_tips:
-            all_tips = ["🟢 Noch keine Abweichungen erkannt – dein aktueller Scheduler passt aktuell gut zu deinem Verhalten."]
+            all_tips = [
+                "🟢 Noch keine Abweichungen erkannt – deine Scheduler-Pläne sitzen aktuell perfekt zu deinen gelernten Wohlfühl-Grenzen."
+            ]
+
+        sched_md = "\n\n---\n\n".join(schedule_blocks) if schedule_blocks else "Keine aktiven switch.schedule_*-Pläne gefunden."
 
         return {
             "total_units": round(total_units, 1),
@@ -418,5 +499,6 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "powercalc_table": pc_table,
             "ml_detail_markdown": "\n\n---\n\n".join(detail_blocks),
             "efficiency_markdown": "\n".join(eff_rows),
+            "scheduler_markdown": sched_md,
             "rooms": room_data,
         }
