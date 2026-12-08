@@ -114,6 +114,8 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     pending_reading=curr,
                     last_booking_date=now_iso,
                 )
+            if not isinstance(room.boiler_off_hours, dict):
+                room.boiler_off_hours = {}
             self.rooms[r_id] = room
 
         self._unsub_state = self.hass.bus.async_listen(
@@ -185,64 +187,67 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _get_live_schedules_by_climate(self) -> dict[str, list[dict[str, Any]]]:
         """Scan active switch.schedule_* entities in Home Assistant."""
         result: dict[str, list[dict[str, Any]]] = {}
-        for s_id in self.hass.states.async_entity_ids("switch"):
-            if not s_id.startswith("switch.schedule_"):
-                continue
-            st = self.hass.states.get(s_id)
-            if not st or st.state != "on":
-                continue
+        try:
+            for s_id in self.hass.states.async_entity_ids("switch"):
+                if not s_id.startswith("switch.schedule_"):
+                    continue
+                st = self.hass.states.get(s_id)
+                if not st or st.state != "on":
+                    continue
 
-            attrs = st.attributes
-            actions = attrs.get("actions") or []
-            target_climates: set[str] = set()
-            target_temp: float | None = None
+                attrs = st.attributes
+                actions = attrs.get("actions") or []
+                target_climates: set[str] = set()
+                target_temp: float | None = None
 
-            for act in actions:
-                e_id = act.get("entity_id")
-                if e_id:
-                    target_climates.add(e_id)
-                s_data = act.get("service_data") or {}
-                if "temperature" in s_data:
-                    try:
-                        target_temp = float(s_data["temperature"])
-                    except (TypeError, ValueError):
-                        pass
-
-            raw_slots = attrs.get("timeslots") or []
-            slots: list[dict[str, Any]] = []
-            for slot in raw_slots:
-                start_s = slot.get("start", "00:00:00")[:5]
-                stop_s = slot.get("stop", "00:00:00")[:5]
-                t_val = target_temp
-                for s_act in slot.get("actions") or []:
-                    s_data = s_act.get("service_data") or {}
+                for act in actions:
+                    e_id = act.get("entity_id")
+                    if e_id:
+                        target_climates.add(e_id)
+                    s_data = act.get("service_data") or {}
                     if "temperature" in s_data:
                         try:
-                            t_val = float(s_data["temperature"])
+                            target_temp = float(s_data["temperature"])
                         except (TypeError, ValueError):
                             pass
-                slots.append({"start": start_s, "stop": stop_s, "temp": t_val})
 
-            nxt_str = "–"
-            nxt_trigger = attrs.get("next_trigger")
-            if nxt_trigger:
-                try:
-                    nxt_dt = dt_util.parse_datetime(str(nxt_trigger))
-                    if nxt_dt:
-                        nxt_str = dt_util.as_local(nxt_dt).strftime("%a %H:%M")
-                except Exception:
-                    pass
+                raw_slots = attrs.get("timeslots") or []
+                slots: list[dict[str, Any]] = []
+                for slot in raw_slots:
+                    start_s = slot.get("start", "00:00:00")[:5]
+                    stop_s = slot.get("stop", "00:00:00")[:5]
+                    t_val = target_temp
+                    for s_act in slot.get("actions") or []:
+                        s_data = s_act.get("service_data") or {}
+                        if "temperature" in s_data:
+                            try:
+                                t_val = float(s_data["temperature"])
+                            except (TypeError, ValueError):
+                                pass
+                    slots.append({"start": start_s, "stop": stop_s, "temp": t_val})
 
-            entry = {
-                "entity_id": s_id,
-                "name": attrs.get("friendly_name") or s_id,
-                "weekdays": attrs.get("weekdays") or ["täglich"],
-                "slots": slots,
-                "next_trigger_str": nxt_str,
-            }
+                nxt_str = "–"
+                nxt_trigger = attrs.get("next_trigger")
+                if nxt_trigger:
+                    try:
+                        nxt_dt = dt_util.parse_datetime(str(nxt_trigger))
+                        if nxt_dt:
+                            nxt_str = dt_util.as_local(nxt_dt).strftime("%a %H:%M")
+                    except Exception:
+                        pass
 
-            for c_id in target_climates:
-                result.setdefault(c_id, []).append(entry)
+                entry = {
+                    "entity_id": s_id,
+                    "name": attrs.get("friendly_name") or s_id,
+                    "weekdays": attrs.get("weekdays") or ["täglich"],
+                    "slots": slots,
+                    "next_trigger_str": nxt_str,
+                }
+
+                for c_id in target_climates:
+                    result.setdefault(c_id, []).append(entry)
+        except Exception as err:
+            _LOGGER.debug("Fehler beim Lesen der Scheduler-Pläne: %s", err)
 
         return result
 
@@ -256,75 +261,83 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         cur_hour_str = f"{dt_util.as_local(now_utc).hour:02d}"
 
         for room in self.rooms.values():
-            st = self.hass.states.get(room.climate_entity)
-            if not st:
-                continue
-
             try:
-                indoor_t = float(st.attributes.get("current_temperature"))
-            except (TypeError, ValueError):
-                indoor_t = None
+                st = self.hass.states.get(room.climate_entity)
+                if not st:
+                    continue
 
-            try:
-                target_t = float(st.attributes.get("temperature"))
-            except (TypeError, ValueError):
-                target_t = None
-
-            hvac_action = st.attributes.get("hvac_action")
-            is_heating = hvac_action == "heating"
-
-            win_ids = room.window_entities or ([room.window_entity] if room.window_entity else [])
-            win_open = any(
-                (w_st := self.hass.states.get(wid)) is not None and w_st.state == "on"
-                for wid in win_ids
-            )
-
-            if is_heating:
-                room.heating_seconds_since_booking += dt_sec
-                room.heating_seconds_total += dt_sec
-
-            if st.state == "heat" and not win_open and indoor_t is not None and target_t is not None:
-                if (target_t - indoor_t) >= 0.8:
-                    room.underheat_minutes_week += dt_min
-
-            if indoor_t is not None:
-                if win_open:
-                    if room.window_open_start_temp is None:
-                        room.window_open_start_temp = indoor_t
-                    room.ventilation_seconds_week += dt_sec
-                elif room.window_open_start_temp is not None:
-                    room.ventilation_temp_drop_week += max(0.0, room.window_open_start_temp - indoor_t)
-                    room.window_open_start_temp = None
-
-                slope = st.attributes.get("temperature_slope")
-                if slope is None:
-                    slope = (st.attributes.get("specific_states") or {}).get("temperature_slope")
                 try:
-                    obs_slope = float(slope) if slope is not None else None
+                    indoor_t = float(st.attributes.get("current_temperature"))
                 except (TypeError, ValueError):
-                    obs_slope = None
+                    indoor_t = None
 
-                if obs_slope is None and room.last_temp is not None and room.last_temp_ts:
-                    prev_dt = dt_util.parse_datetime(room.last_temp_ts)
-                    if prev_dt and (now_utc - prev_dt).total_seconds() >= 300:
-                        obs_slope = ((indoor_t - room.last_temp) / (now_utc - prev_dt).total_seconds()) * 3600.0
+                try:
+                    target_t = float(st.attributes.get("temperature"))
+                except (TypeError, ValueError):
+                    target_t = None
+
+                hvac_action = st.attributes.get("hvac_action")
+                is_heating = hvac_action == "heating"
+
+                win_ids = room.window_entities or ([room.window_entity] if room.window_entity else [])
+                win_open = any(
+                    (w_st := self.hass.states.get(wid)) is not None and w_st.state == "on"
+                    for wid in win_ids
+                )
+
+                if is_heating:
+                    room.heating_seconds_since_booking += dt_sec
+                    room.heating_seconds_total += dt_sec
+
+                if st.state == "heat" and not win_open and indoor_t is not None and target_t is not None:
+                    if (target_t - indoor_t) >= 0.8:
+                        room.underheat_minutes_week += dt_min
+
+                if indoor_t is not None:
+                    if win_open:
+                        if room.window_open_start_temp is None:
+                            room.window_open_start_temp = indoor_t
+                        room.ventilation_seconds_week += dt_sec
+                    elif room.window_open_start_temp is not None:
+                        room.ventilation_temp_drop_week += max(0.0, room.window_open_start_temp - indoor_t)
+                        room.window_open_start_temp = None
+
+                    slope = st.attributes.get("temperature_slope")
+                    if slope is None:
+                        slope = (st.attributes.get("specific_states") or {}).get("temperature_slope")
+                    try:
+                        obs_slope = float(slope) if slope is not None else None
+                    except (TypeError, ValueError):
+                        obs_slope = None
+
+                    if obs_slope is None and room.last_temp is not None and room.last_temp_ts:
+                        prev_dt = dt_util.parse_datetime(room.last_temp_ts)
+                        if prev_dt and (now_utc - prev_dt).total_seconds() >= 300:
+                            obs_slope = ((indoor_t - room.last_temp) / (now_utc - prev_dt).total_seconds()) * 3600.0
+                            room.last_temp = indoor_t
+                            room.last_temp_ts = now_utc.isoformat()
+                    elif room.last_temp is None:
                         room.last_temp = indoor_t
                         room.last_temp_ts = now_utc.isoformat()
-                elif room.last_temp is None:
-                    room.last_temp = indoor_t
-                    room.last_temp_ts = now_utc.isoformat()
 
-                if is_heating and not win_open and obs_slope is not None and obs_slope < -0.15:
-                    if target_t is not None and (target_t - indoor_t) >= 0.5:
-                        room.boiler_off_minutes_week += dt_min
-                        room.boiler_off_hours[cur_hour_str] = (
-                            room.boiler_off_hours.get(cur_hour_str, 0) + round(dt_min)
-                        )
+                    if is_heating and not win_open and obs_slope is not None and obs_slope < -0.15:
+                        if target_t is not None and (target_t - indoor_t) >= 0.5:
+                            room.boiler_off_minutes_week += dt_min
+                            if not isinstance(room.boiler_off_hours, dict):
+                                room.boiler_off_hours = {}
+                            room.boiler_off_hours[cur_hour_str] = (
+                                room.boiler_off_hours.get(cur_hour_str, 0) + round(dt_min)
+                            )
 
-                room.train_physics_step(indoor_t, outdoor_t, is_heating, win_open, dt_min, obs_slope)
+                    room.train_physics_step(indoor_t, outdoor_t, is_heating, win_open, dt_min, obs_slope)
+            except Exception as err:
+                _LOGGER.debug("Fehler bei Raum-Update %s: %s", room.name, err)
 
         snapshot = self._build_snapshot()
-        await self._check_reminder(snapshot, now_utc)
+        try:
+            await self._check_reminder(snapshot, now_utc)
+        except Exception:
+            pass
         await self._async_save_storage()
         return snapshot
 
@@ -379,82 +392,85 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         room_data: dict[str, dict[str, Any]] = {}
 
         for rid, room in self.rooms.items():
-            if room.last_booking_date:
-                last_dt = dt_util.parse_datetime(room.last_booking_date)
-                if last_dt:
-                    days_since_reading = max(days_since_reading, (now_utc - last_dt).days)
-
-            st = self.hass.states.get(room.climate_entity)
             try:
-                indoor_t = float(st.attributes.get("current_temperature")) if st else 20.0
-            except (TypeError, ValueError):
-                indoor_t = 20.0
+                if room.last_booking_date:
+                    last_dt = dt_util.parse_datetime(room.last_booking_date)
+                    if last_dt:
+                        days_since_reading = max(days_since_reading, (now_utc - last_dt).days)
 
-            if room.last_booked_reading >= room.baseline_reading:
-                yearly_units = room.last_booked_reading - room.baseline_reading
-            else:
-                yearly_units = room.last_booked_reading
+                st = self.hass.states.get(room.climate_entity)
+                try:
+                    indoor_t = float(st.attributes.get("current_temperature")) if st else 20.0
+                except (TypeError, ValueError):
+                    indoor_t = 20.0
 
-            live_hours = room.heating_seconds_since_booking / 3600.0
-            live_est = live_hours * room.units_per_heating_hour if room.units_per_heating_hour > 0 else 0.0
-            room_total_units = yearly_units + live_est
-            room_cost_eur = round(room_total_units * unit_price, 2)
-            room_costs_for_rank.append((room_cost_eur, room.name, room.last_period_efficiency))
+                if room.last_booked_reading >= room.baseline_reading:
+                    yearly_units = room.last_booked_reading - room.baseline_reading
+                else:
+                    yearly_units = room.last_booked_reading
 
-            total_units_booked += yearly_units
-            total_live_units += live_est
+                live_hours = room.heating_seconds_since_booking / 3600.0
+                live_est = live_hours * room.units_per_heating_hour if room.units_per_heating_hour > 0 else 0.0
+                room_total_units = yearly_units + live_est
+                room_cost_eur = round(room_total_units * unit_price, 2)
+                room_costs_for_rank.append((room_cost_eur, room.name, room.last_period_efficiency))
 
-            prog = room.learning_progress_pct()
-            total_progress += prog
-            preheat = room.predicted_preheat_minutes(indoor_t, indoor_t + 2.0, outdoor_t)
-            insul = room.insulation_score()
+                total_units_booked += yearly_units
+                total_live_units += live_est
 
-            pc_cur = "–"
-            if room.powercalc_entity:
-                pc_st = self.hass.states.get(room.powercalc_entity)
-                if pc_st and pc_st.state not in ("unavailable", "unknown", "none"):
-                    pc_cur = f"{pc_st.state}W"
-            pc_target = f"{round(room.calibrated_watts)}W" if room.calibrated_watts > 0 else "Lernt"
+                prog = room.learning_progress_pct()
+                total_progress += prog
+                preheat = room.predicted_preheat_minutes(indoor_t, indoor_t + 2.0, outdoor_t) if indoor_t is not None else 25
+                insul = room.insulation_score()
 
-            room_scheds = live_schedules.get(room.climate_entity, [])
-            r_tips, r_sched_lines = room.generate_tips(indoor_t, outdoor_t, room_scheds)
-            all_tips.extend(r_tips)
-            if r_sched_lines:
-                schedule_blocks.extend(r_sched_lines)
+                pc_cur = "–"
+                if room.powercalc_entity:
+                    pc_st = self.hass.states.get(room.powercalc_entity)
+                    if pc_st and pc_st.state not in ("unavailable", "unknown", "none"):
+                        pc_cur = f"{pc_st.state}W"
+                pc_target = f"{round(room.calibrated_watts)}W" if room.calibrated_watts > 0 else "Lernt"
 
-            detail_blocks.append(room.detail_report(indoor_t, outdoor_t, unit_price))
+                room_scheds = live_schedules.get(room.climate_entity, [])
+                r_tips, r_sched_lines = room.generate_tips(indoor_t, outdoor_t, room_scheds)
+                all_tips.extend(r_tips)
+                if r_sched_lines:
+                    schedule_blocks.extend(r_sched_lines)
 
-            min_t = f"{room.learned_min_temp:.1f}" if room.learned_min_temp is not None else "–"
-            max_t = f"{room.learned_max_temp:.1f}" if room.learned_max_temp is not None else "–"
+                detail_blocks.append(room.detail_report(indoor_t, outdoor_t, unit_price))
 
-            cost_rows.append(
-                f"| **{room.name}** | {round(room_total_units)} | {room_cost_eur:.2f} € | {live_hours:.1f}h |"
-            )
-            ml_rows.append(
-                f"| **{room.name}** | {prog}% | {insul} | {preheat}m | {min_t}/{max_t} |"
-            )
-            powercalc_rows.append(
-                f"| **{room.name}** | {pc_cur} | **{pc_target}** | {room.units_per_heating_hour:.2f}/h |"
-            )
+                min_t = f"{room.learned_min_temp:.1f}" if room.learned_min_temp is not None else "–"
+                max_t = f"{room.learned_max_temp:.1f}" if room.learned_max_temp is not None else "–"
 
-            room_data[rid] = {
-                "name": room.name,
-                "profile": room.profile,
-                "pending_reading": room.pending_reading,
-                "last_booked": room.last_booked_reading,
-                "yearly_units": round(room_total_units, 1),
-                "yearly_kwh": round(room_total_units * kwh_per_unit, 1),
-                "cost_eur": room_cost_eur,
-                "heating_hours_week": round(live_hours, 2),
-                "learning_pct": prog,
-                "insulation_score": insul,
-                "preheat_min": preheat,
-                "calibrated_watts": round(room.calibrated_watts),
-                "units_per_hour": round(room.units_per_heating_hour, 3),
-                "heat_rate": round(room.predicted_heat_rate(indoor_t, outdoor_t), 2),
-                "cool_rate": round(room.predicted_cool_rate(indoor_t, outdoor_t), 2),
-                "anomaly": room.anomaly_warning,
-            }
+                cost_rows.append(
+                    f"| **{room.name}** | {round(room_total_units)} | {room_cost_eur:.2f} € | {live_hours:.1f}h |"
+                )
+                ml_rows.append(
+                    f"| **{room.name}** | {prog}% | {insul} | {preheat}m | {min_t}/{max_t} |"
+                )
+                powercalc_rows.append(
+                    f"| **{room.name}** | {pc_cur} | **{pc_target}** | {room.units_per_heating_hour:.2f}/h |"
+                )
+
+                room_data[rid] = {
+                    "name": room.name,
+                    "profile": room.profile,
+                    "pending_reading": room.pending_reading,
+                    "last_booked": room.last_booked_reading,
+                    "yearly_units": round(room_total_units, 1),
+                    "yearly_kwh": round(room_total_units * kwh_per_unit, 1),
+                    "cost_eur": room_cost_eur,
+                    "heating_hours_week": round(live_hours, 2),
+                    "learning_pct": prog,
+                    "insulation_score": insul,
+                    "preheat_min": preheat,
+                    "calibrated_watts": round(room.calibrated_watts),
+                    "units_per_hour": round(room.units_per_heating_hour, 3),
+                    "heat_rate": round(room.predicted_heat_rate(indoor_t, outdoor_t), 2),
+                    "cool_rate": round(room.predicted_cool_rate(indoor_t, outdoor_t), 2),
+                    "anomaly": room.anomaly_warning,
+                }
+            except Exception as err:
+                _LOGGER.debug("Fehler beim Erstellen der Raum-Snapshot-Daten für %s: %s", room.name, err)
 
         num_rooms = max(1, len(self.rooms))
         avg_progress = round(total_progress / num_rooms)
