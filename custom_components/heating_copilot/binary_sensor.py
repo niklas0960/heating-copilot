@@ -31,8 +31,6 @@ async def async_setup_entry(
 
 
 class ReadingDueBinarySensor(CoordinatorEntity[HeatingCopilotCoordinator], BinarySensorEntity):
-    """Indicates that Techem reading is due."""
-
     _attr_has_entity_name = True
     _attr_name = "Ablesung faellig"
     _attr_icon = "mdi:bell-alert"
@@ -49,12 +47,12 @@ class ReadingDueBinarySensor(CoordinatorEntity[HeatingCopilotCoordinator], Binar
 
     @property
     def is_on(self) -> bool:
+        if not self.coordinator.data:
+            return False
         return bool(self.coordinator.data.get("reading_due", False))
 
 
 class ValveAnomalyBinarySensor(CoordinatorEntity[HeatingCopilotCoordinator], BinarySensorEntity):
-    """Indicates consumption without active heating time."""
-
     _attr_has_entity_name = True
     _attr_name = "Ventil Anomalie"
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
@@ -71,5 +69,7 @@ class ValveAnomalyBinarySensor(CoordinatorEntity[HeatingCopilotCoordinator], Bin
 
     @property
     def is_on(self) -> bool:
+        if not self.coordinator.data:
+            return False
         rooms = self.coordinator.data.get("rooms", {})
         return any(bool(r.get("anomaly")) for r in rooms.values())
