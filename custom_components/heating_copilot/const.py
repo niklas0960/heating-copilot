@@ -17,6 +17,7 @@ CONF_ROOM_NAME = "name"
 CONF_ROOM_CLIMATE = "climate_entity"
 CONF_ROOM_POWERCALC = "powercalc_entity"
 CONF_ROOM_WINDOW = "window_entity"
+CONF_ROOM_WINDOWS = "window_entities"
 CONF_ROOM_BASELINE = "baseline_reading"
 CONF_ROOM_CURRENT = "current_reading"
 
