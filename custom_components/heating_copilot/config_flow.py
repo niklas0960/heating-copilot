@@ -39,7 +39,7 @@ def _general_schema(defaults: dict[str, Any]) -> vol.Schema:
         {
             vol.Required(
                 CONF_OUTDOOR_SENSOR,
-                default=defaults.get(CONF_OUTDOOR_SENSOR),
+                default=defaults.get(CONF_OUTDOOR_SENSOR) or vol.UNDEFINED,
             ): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="sensor", device_class="temperature")
             ),
