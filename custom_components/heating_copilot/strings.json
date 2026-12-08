@@ -21,7 +21,7 @@
           "name": "Raumname (z. B. Esszimmer)",
           "climate_entity": "Versatile Thermostat (climate)",
           "powercalc_entity": "Optional: Powercalc Leistungssensor (Watt)",
-          "window_entity": "Optional: Fenster-/Öffnungssensor",
+          "window_entities": "Optional: Fenster- & Türkontakte (mehrere auswählbar)",
           "baseline_reading": "Stichtagsstand (letzte Abrechnung auf dem Display)",
           "current_reading": "Aktueller Zählerstand heute",
           "add_another": "Danach noch einen weiteren Raum hinzufügen"
