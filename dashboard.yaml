@@ -1,0 +1,136 @@
+views:
+  - title: Techem & Kosten
+    path: techem
+    icon: mdi:cash-multiple
+    type: sections
+    max_columns: 2
+    sections:
+      - type: grid
+        cards:
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: binary_sensor.heating_copilot_ablesung_faellig
+                state: "on"
+            card:
+              type: markdown
+              content: >
+                ### 🔔 Ablesung fällig!
+                Seit **{{ states('sensor.heating_copilot_tage_seit_ablesung') }} Tagen** wurden keine neuen Techem-Stände verbucht. Bitte unten die aktuellen Display-Zahlen eintippen und auf **Ablesung verbuchen** drücken.
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: binary_sensor.heating_copilot_ventil_anomalie
+                state: "on"
+            card:
+              type: markdown
+              content: >
+                ### 🚨 Ventil-Anomalie erkannt!
+                Mindestens ein Raum hat Techem-Einheiten verbraucht, obwohl das Thermostat aus war (siehe Tipps im Tab **ML-Gehirn & Tipps**).
+          - type: heading
+            heading: Abrechnung & Prognose
+            heading_style: title
+            icon: mdi:finance
+          - type: tile
+            entity: sensor.heating_copilot_heizkosten_bisher
+            name: Heizkosten bisher
+            color: amber
+          - type: tile
+            entity: sensor.heating_copilot_budget_bilanz
+            name: Guthaben / Nachzahlung
+            color: green
+          - type: tile
+            entity: sensor.heating_copilot_jahresprognose
+            name: Jahresprognose
+            color: blue
+          - type: tile
+            entity: sensor.heating_copilot_techem_einheiten_gesamt
+            name: Einheiten gesamt
+          - type: heading
+            heading: Wöchentliche Techem-Ablesung
+            heading_style: title
+            icon: mdi:counter
+          - type: custom:auto-entities
+            card:
+              type: entities
+              title: Aktuelle Display-Stände eintippen
+            filter:
+              include:
+                - integration: heating_copilot
+                  domain: number
+            sort:
+              method: friendly_name
+          - type: button
+            entity: button.heating_copilot_ablesung_verbuchen
+            name: Alle neuen Stände verbuchen & kalibrieren
+            icon: mdi:check-decagram
+            show_state: false
+            tap_action:
+              action: toggle
+
+      - type: grid
+        cards:
+          - type: heading
+            heading: Kosten & Powercalc-Korrektur
+            heading_style: title
+            icon: mdi:flash
+          - type: markdown
+            title: Verbrauch & Kosten pro Raum
+            content: >
+              {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'cost_table') or 'Lade Daten...' }}
+          - type: markdown
+            title: Powercalc-Korrektur (auf Basis echter Techem-Werte)
+            content: >
+              {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'powercalc_table') or 'Nach 1-2 Ablesungen erscheinen hier die echten Watt-Werte.' }}
+
+  - title: ML-Gehirn & Tipps
+    path: ml-gehirn
+    icon: mdi:brain
+    type: sections
+    max_columns: 2
+    sections:
+      - type: grid
+        cards:
+          - type: heading
+            heading: Lernstatus der Wohnung
+            heading_style: title
+            icon: mdi:school
+          - type: gauge
+            entity: sensor.heating_copilot_lernfortschritt_gesamt
+            name: Gesamt-Training
+            min: 0
+            max: 100
+            needle: true
+            severity:
+              green: 70
+              yellow: 30
+              red: 0
+          - type: tile
+            entity: sensor.heating_copilot_tage_seit_ablesung
+            name: Tage seit letzter Ablesung
+          - type: tile
+            entity: binary_sensor.heating_copilot_ablesung_faellig
+            name: Ablese-Erinnerung
+          - type: markdown
+            title: Was das Modell pro Raum gelernt hat
+            content: >
+              {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'ml_table') or 'Sammle erste Lerndaten...' }}
+
+      - type: grid
+        cards:
+          - type: heading
+            heading: Persönlicher Spar- & Scheduler-Coach
+            heading_style: title
+            icon: mdi:lightbulb-on
+          - type: markdown
+            title: Aktuelle Empfehlungen für deinen Scheduler
+            content: >
+              {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'tips_markdown') or 'Analysiere...' }}
+          - type: history-graph
+            title: Verlauf Lernfortschritt & Kosten
+            hours_to_show: 168
+            entities:
+              - entity: sensor.heating_copilot_lernfortschritt_gesamt
+                name: Lernfortschritt %
+              - entity: sensor.heating_copilot_heizkosten_bisher
+                name: Heizkosten €
