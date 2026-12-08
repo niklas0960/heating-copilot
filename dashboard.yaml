@@ -115,6 +115,10 @@ views:
             title: Was das Modell pro Raum gelernt hat
             content: >
               {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'ml_table') or 'Sammle erste Lerndaten...' }}
+          - type: markdown
+            title: Transparentes Lernprotokoll (Warum X %?)
+            content: >
+              {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'ml_detail_markdown') or 'Sammle Daten...' }}
 
       - type: grid
         cards:
@@ -126,8 +130,12 @@ views:
             title: Aktuelle Empfehlungen für deinen Scheduler
             content: >
               {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'tips_markdown') or 'Analysiere...' }}
+          - type: markdown
+            title: Hauptfresser & 1-°C-Sparhebel
+            content: >
+              {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'efficiency_markdown') or 'Sammle Daten...' }}
           - type: history-graph
-            title: Verlauf Lernfortschritt & Kosten
+            title: Verlauf Lernfortschritt & Kosten (7 Tage)
             hours_to_show: 168
             entities:
               - entity: sensor.heating_copilot_lernfortschritt_gesamt
