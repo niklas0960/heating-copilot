@@ -2,7 +2,7 @@
 
 DOMAIN = "heating_copilot"
 STORAGE_KEY = f"{DOMAIN}_ml_state"
-STORAGE_VERSION = 2  # v2.4: adds annual_archives, archive-import state, auto-rollover flag
+STORAGE_VERSION = 2  # v2.2: adds annual_archives, archive-import state, auto-rollover flag
 
 CONF_OUTDOOR_SENSOR = "outdoor_sensor"
 CONF_UNIT_PRICE = "unit_price"
