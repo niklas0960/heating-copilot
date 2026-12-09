@@ -1,4 +1,4 @@
-"""Button platform for booking Techem readings and applying scheduler tips."""
+"""Button platform for booking readings, applying tips, and ML resets."""
 
 from __future__ import annotations
 
@@ -23,6 +23,8 @@ async def async_setup_entry(
         [
             BookReadingsButton(coordinator, entry),
             ApplyNextTipButton(coordinator, entry),
+            ResetHoursButton(coordinator, entry),
+            ResetAllButton(coordinator, entry),
         ]
     )
 
@@ -62,3 +64,27 @@ class ApplyNextTipButton(BaseCopilotButton):
 
     async def async_press(self) -> None:
         await self.coordinator.async_apply_next_tip()
+
+
+class ResetHoursButton(BaseCopilotButton):
+    _attr_name = "Letzte Stunden verwerfen"
+    _attr_icon = "mdi:backup-restore"
+
+    def __init__(self, coordinator: HeatingCopilotCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_reset_hours"
+
+    async def async_press(self) -> None:
+        await self.coordinator.async_reset_ml_hours()
+
+
+class ResetAllButton(BaseCopilotButton):
+    _attr_name = "Lernen komplett zuruecksetzen"
+    _attr_icon = "mdi:delete-alert"
+
+    def __init__(self, coordinator: HeatingCopilotCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_reset_all"
+
+    async def async_press(self) -> None:
+        await self.coordinator.async_reset_ml_all()
