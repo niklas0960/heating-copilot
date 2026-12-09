@@ -1,5 +1,5 @@
 views:
-  - title: Techem & Kosten
+  - title: Finanzen & Historie
     path: techem
     icon: mdi:cash-multiple
     type: sections
@@ -16,7 +16,7 @@ views:
               type: markdown
               content: >
                 ### 🔔 Ablesung fällig!
-                Seit **{{ states('sensor.heating_copilot_tage_seit_ablesung') }} Tagen** wurden keine neuen Techem-Stände verbucht. Bitte unten die aktuellen Display-Zahlen eintippen und auf **Ablesung verbuchen** drücken.
+                Seit **{{ states('sensor.heating_copilot_tage_seit_ablesung') }} Tagen** keine neuen Techem-Stände verbucht.
           - type: conditional
             conditions:
               - condition: state
@@ -26,9 +26,9 @@ views:
               type: markdown
               content: >
                 ### 🚨 Ventil-Anomalie erkannt!
-                Mindestens ein Raum hat Techem-Einheiten verbraucht, obwohl das Thermostat aus war (siehe Tipps im Tab **ML-Gehirn & Tipps**).
+                Ein Heizkörper zählt Techem-Einheiten ohne aktive Heizzeit – Details im Tab **Scheduler-Coach**.
           - type: heading
-            heading: Abrechnung & Prognose
+            heading: Abrechnung & Budget-Kurs
             heading_style: title
             icon: mdi:finance
           - type: tile
@@ -47,22 +47,24 @@ views:
             entity: sensor.heating_copilot_techem_einheiten_gesamt
             name: Einheiten gesamt
           - type: heading
-            heading: Wöchentliche Techem-Ablesung
+            heading: Neue Techem-Ablesung eintragen
             heading_style: title
             icon: mdi:counter
           - type: custom:auto-entities
             card:
               type: entities
-              title: Aktuelle Display-Stände eintippen
+              title: Aktuelle Display-Stände
             filter:
               include:
                 - integration: heating_copilot
                   domain: number
+              exclude:
+                - entity_id: number.heating_copilot_*
             sort:
               method: friendly_name
           - type: button
             entity: button.heating_copilot_ablesung_verbuchen
-            name: Alle neuen Stände verbuchen & kalibrieren
+            name: Alle Stände verbuchen & kalibrieren
             icon: mdi:check-decagram
             show_state: false
             tap_action:
@@ -71,19 +73,46 @@ views:
       - type: grid
         cards:
           - type: heading
-            heading: Kosten & Powercalc-Korrektur
+            heading: Kosten, Powercalc & Historie
             heading_style: title
-            icon: mdi:flash
+            icon: mdi:history
           - type: markdown
             title: Verbrauch & Kosten pro Raum
             content: >
               {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'cost_table') or 'Lade Daten...' }}
           - type: markdown
-            title: Powercalc-Korrektur (auf Basis echter Techem-Werte)
+            title: Powercalc-Korrektur (echte Techem-Werte)
             content: >
-              {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'powercalc_table') or 'Nach 1-2 Ablesungen erscheinen hier die echten Watt-Werte.' }}
+              {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'powercalc_table') or 'Erscheint nach der ersten Ablesung.' }}
+          - type: markdown
+            title: Ablese-Historie
+            content: >
+              {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'history_markdown') or 'Noch keine Historie.' }}
+          - type: heading
+            heading: Historie nachträglich korrigieren
+            heading_style: title
+            icon: mdi:database-edit
+          - type: entities
+            entities:
+              - entity: select.heating_copilot_historie_eintrag
+                name: Ablesung wählen
+              - entity: select.heating_copilot_historie_raum
+                name: Raum wählen
+              - entity: number.heating_copilot_historie_korrekturwert
+                name: Korrigierter Zählerstand
+              - entity: switch.heating_copilot_historie_entsperren
+                name: Korrektur entsperren (Schutz 1)
+          - type: button
+            entity: button.heating_copilot_historie_korrektur_anwenden
+            name: Historie-Korrektur anwenden
+            icon: mdi:database-edit
+            show_state: false
+            tap_action:
+              action: toggle
+              confirmation:
+                text: "Wirklich den gewählten Historien-Wert überschreiben und alle Folgekosten & Lernwerte neu berechnen?"
 
-  - title: ML-Gehirn & Tipps
+  - title: KI-Modell & Raumklima
     path: ml-gehirn
     icon: mdi:brain
     type: sections
@@ -92,12 +121,12 @@ views:
       - type: grid
         cards:
           - type: heading
-            heading: Lernstatus der Wohnung
+            heading: Trainingsstand & Modell-Treffsicherheit
             heading_style: title
             icon: mdi:school
           - type: gauge
             entity: sensor.heating_copilot_lernfortschritt_gesamt
-            name: Gesamt-Training
+            name: Trainings-Fortschritt
             min: 0
             max: 100
             needle: true
@@ -105,34 +134,70 @@ views:
               green: 70
               yellow: 30
               red: 0
+          - type: gauge
+            entity: sensor.heating_copilot_prognose_genauigkeit
+            name: Prognose-Genauigkeit
+            min: 0
+            max: 100
+            needle: true
+            severity:
+              green: 75
+              yellow: 45
+              red: 0
           - type: tile
             entity: sensor.heating_copilot_tage_seit_ablesung
-            name: Tage seit letzter Ablesung
+            name: Tage seit Ablesung
           - type: tile
             entity: binary_sensor.heating_copilot_ablesung_faellig
             name: Ablese-Erinnerung
           - type: markdown
-            title: Was das Modell pro Raum gelernt hat
+            title: Raum-Übersicht (Lernstand & Physik)
             content: >
               {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'ml_table') or 'Sammle erste Lerndaten...' }}
           - type: markdown
             title: Transparentes Lernprotokoll (Warum X %?)
             content: >
               {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'ml_detail_markdown') or 'Sammle Daten...' }}
+
+      - type: grid
+        cards:
+          - type: heading
+            heading: Sparhebel, Lüftung & Lern-Reset
+            heading_style: title
+            icon: mdi:home-analytics
+          - type: markdown
+            title: Hauptfresser & 1-°C-Sparhebel
+            content: >
+              {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'efficiency_markdown') or 'Sammle Daten...' }}
           - type: tile
-            entity: switch.heating_copilot_adaptiver_wetter_vorlauf
-            name: Adaptiver Wetter-Vorlauf
-            color: cyan
+            entity: binary_sensor.heating_copilot_lueften_empfohlen
+            name: Lüften empfohlen
+            color: blue
           - type: tile
-            entity: sensor.heating_copilot_wetter_vorlauf_status
-            name: Wetter-Vorsteuerung
+            entity: binary_sensor.heating_copilot_lueftung_beenden
+            name: Fenster schließen
+            color: green
+          - type: markdown
+            title: CO₂- & Stoßlüftungs-Coach
+            content: >
+              {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'ventilation_markdown') or 'Suche Sensoren...' }}
+          - type: history-graph
+            title: Verlauf Training, Genauigkeit & Kosten (7 Tage)
+            hours_to_show: 168
+            entities:
+              - entity: sensor.heating_copilot_lernfortschritt_gesamt
+                name: Training %
+              - entity: sensor.heating_copilot_prognose_genauigkeit
+                name: Genauigkeit %
+              - entity: sensor.heating_copilot_heizkosten_bisher
+                name: Kosten €
           - type: heading
             heading: Lern-Reset & Bastelei verwerfen
             heading_style: title
             icon: mdi:backup-restore
           - type: tile
             entity: number.heating_copilot_zuruecksetzen_zeitraum
-            name: Zeitraum verwerfen (Stunden)
+            name: Zeitraum verwerfen (Std.)
           - type: button
             entity: button.heating_copilot_letzte_stunden_verwerfen
             name: Letzte X Stunden verwerfen
@@ -141,10 +206,10 @@ views:
             tap_action:
               action: toggle
               confirmation:
-                text: "Wirklich das ML-Training der letzten Stunden verwerfen? (Techem-Zählerstände bleiben sicher)"
+                text: "Wirklich das ML-Training der letzten Stunden verwerfen? (Techem-Stände bleiben sicher)"
           - type: tile
             entity: switch.heating_copilot_reset_entsperren
-            name: Komplett-Reset entsperren
+            name: Komplett-Reset entsperren (Schutz 1)
             color: red
           - type: button
             entity: button.heating_copilot_lernen_komplett_zuruecksetzen
@@ -154,46 +219,67 @@ views:
             tap_action:
               action: toggle
               confirmation:
-                text: "Wirklich ALLES ML-Training auf 0 % zurücksetzen? (Techem-Zählerstände bleiben erhalten)"
+                text: "Wirklich ALLES ML-Training auf 0 % zurücksetzen? (Techem-Stände bleiben erhalten)"
+
+  - title: Scheduler-Coach
+    path: scheduler-coach
+    icon: mdi:calendar-clock
+    type: sections
+    max_columns: 2
+    sections:
+      - type: grid
+        cards:
+          - type: heading
+            heading: Wetter-Autopilot & Qualifizierte Tipps
+            heading_style: title
+            icon: mdi:lightbulb-on
+          - type: tile
+            entity: switch.heating_copilot_adaptiver_wetter_vorlauf
+            name: Adaptiver Wetter-Vorlauf
+            color: cyan
+          - type: tile
+            entity: sensor.heating_copilot_wetter_vorlauf_status
+            name: Autopilot-Status
+          - type: markdown
+            title: Geprüfte Anpassungsvorschläge
+            content: >
+              {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'tips_markdown') or 'Analysiere...' }}
+          - type: heading
+            heading: Einzelnen Tipp steuern
+            heading_style: title
+            icon: mdi:cursor-default-click
+          - type: tile
+            entity: sensor.heating_copilot_naechster_scheduler_tipp
+            name: Status offener Tipps
+            color: amber
+          - type: entities
+            entities:
+              - entity: select.heating_copilot_scheduler_tipp_waehlen
+                name: Tipp auswählen
+          - type: button
+            entity: button.heating_copilot_ausgewaehlten_tipp_uebernehmen
+            name: Ausgewählten Tipp übernehmen
+            icon: mdi:calendar-check
+            show_state: false
+            tap_action:
+              action: toggle
+              confirmation:
+                text: "Diesen ausgewählten Tipp jetzt direkt in deinen Scheduler übernehmen?"
+          - type: button
+            entity: button.heating_copilot_tipp_14_tage_ausblenden
+            name: Diesen Tipp 14 Tage ausblenden
+            icon: mdi:eye-off-outline
+            show_state: false
+            tap_action:
+              action: toggle
 
       - type: grid
         cards:
           - type: heading
-            heading: Persönlicher Spar- & Scheduler-Coach
+            heading: Deine aktiven Zeitpläne
             heading_style: title
-            icon: mdi:lightbulb-on
+            icon: mdi:calendar-text
           - type: markdown
-            title: Konkrete Anpassungen für deinen Scheduler
-            content: >
-              {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'tips_markdown') or 'Analysiere...' }}
-          - type: tile
-            entity: sensor.heating_copilot_naechster_scheduler_tipp
-            name: Nächster anwendbarer Tipp
-            color: amber
-          - type: button
-            entity: button.heating_copilot_tipp_in_scheduler_uebernehmen
-            name: Tipp 1-Klick in Scheduler übernehmen
-            icon: mdi:calendar-edit
-            show_state: false
-            tap_action:
-              action: toggle
-          - type: markdown
-            title: CO₂- & Stoßlüftungs-Coach
-            content: >
-              {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'ventilation_markdown') or 'Suche Sensoren...' }}
-          - type: markdown
-            title: Aktive Scheduler-Pläne & nächster Schaltpunkt
+            title: Ausgelesene Scheduler-Pläne
             content: >
               {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'scheduler_markdown') or 'Lese Zeitpläne...' }}
-          - type: markdown
-            title: Hauptfresser & 1-°C-Sparhebel
-            content: >
-              {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'efficiency_markdown') or 'Sammle Daten...' }}
-          - type: history-graph
-            title: Verlauf Lernfortschritt & Kosten (7 Tage)
-            hours_to_show: 168
-            entities:
-              - entity: sensor.heating_copilot_lernfortschritt_gesamt
-                name: Lernfortschritt %
-              - entity: sensor.heating_copilot_heizkosten_bisher
-                name: Heizkosten €
