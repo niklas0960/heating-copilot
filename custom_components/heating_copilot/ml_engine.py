@@ -1,9 +1,9 @@
-"""Local online machine learning, comfort guardrails, and scheduler advisor."""
+"""Local online machine learning, comfort guardrails, rollback & scheduler advisor."""
 
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from .const import TIME_BLOCKS
@@ -143,10 +143,11 @@ class RoomMLState:
     min_outdoor_seen: float | None = None
     max_outdoor_seen: float | None = None
 
-    # Behavioral comfort bounds
+    # Behavioral comfort bounds & rolling rollback buffer
     learned_min_temp: float | None = None
     learned_max_temp: float | None = None
     feedback_history: list[dict[str, Any]] = field(default_factory=list)
+    ml_snapshots: list[dict[str, Any]] = field(default_factory=list)
 
     # Ephemeral state
     last_temp: float | None = None
@@ -169,6 +170,91 @@ class RoomMLState:
             self.min_outdoor_seen = outdoor_temp
         if self.max_outdoor_seen is None or outdoor_temp > self.max_outdoor_seen:
             self.max_outdoor_seen = outdoor_temp
+
+    def take_ml_snapshot(self, now: datetime) -> None:
+        """Save rolling ML weights every 15 minutes (up to 24h) for safe rollback."""
+        if self.ml_snapshots:
+            last_ts = datetime.fromisoformat(self.ml_snapshots[-1]["ts"])
+            if (now - last_ts).total_seconds() < 900:
+                return
+        self.ml_snapshots.append(
+            {
+                "ts": now.isoformat(),
+                "w_heat_base": self.w_heat_base,
+                "w_heat_loss": self.w_heat_loss,
+                "heat_samples": self.heat_samples,
+                "w_cool_loss": self.w_cool_loss,
+                "w_cool_offset": self.w_cool_offset,
+                "cool_samples": self.cool_samples,
+                "underheat_minutes_week": self.underheat_minutes_week,
+                "boiler_off_minutes_week": self.boiler_off_minutes_week,
+                "min_outdoor_seen": self.min_outdoor_seen,
+                "max_outdoor_seen": self.max_outdoor_seen,
+            }
+        )
+        if len(self.ml_snapshots) > 96:
+            self.ml_snapshots = self.ml_snapshots[-96:]
+
+    def rollback_hours(self, hours: float, now: datetime) -> None:
+        """Discard ML training & manual feedback from the last X hours."""
+        cutoff = now - timedelta(hours=hours)
+        self.feedback_history = [
+            fb for fb in self.feedback_history
+            if datetime.fromisoformat(fb["timestamp"]) <= cutoff
+        ]
+        if self.feedback_history:
+            temps = [float(fb["new_temp"]) for fb in self.feedback_history]
+            self.learned_min_temp = min(temps)
+            self.learned_max_temp = max(temps)
+        else:
+            self.learned_min_temp = None
+            self.learned_max_temp = None
+
+        target_snap = None
+        for snap in self.ml_snapshots:
+            if datetime.fromisoformat(snap["ts"]) <= cutoff:
+                target_snap = snap
+        if target_snap is None and self.ml_snapshots:
+            target_snap = self.ml_snapshots[0]
+
+        if target_snap is not None:
+            self.w_heat_base = float(target_snap["w_heat_base"])
+            self.w_heat_loss = float(target_snap["w_heat_loss"])
+            self.heat_samples = int(target_snap["heat_samples"])
+            self.w_cool_loss = float(target_snap["w_cool_loss"])
+            self.w_cool_offset = float(target_snap["w_cool_offset"])
+            self.cool_samples = int(target_snap["cool_samples"])
+            self.underheat_minutes_week = float(target_snap["underheat_minutes_week"])
+            self.boiler_off_minutes_week = float(target_snap["boiler_off_minutes_week"])
+            self.min_outdoor_seen = target_snap.get("min_outdoor_seen")
+            self.max_outdoor_seen = target_snap.get("max_outdoor_seen")
+            self.ml_snapshots = [
+                s for s in self.ml_snapshots if datetime.fromisoformat(s["ts"]) <= cutoff
+            ]
+        else:
+            self.reset_ml_learning()
+
+    def reset_ml_learning(self) -> None:
+        """Reset all ML training & feedback to fresh defaults (keeps Techem meters)."""
+        self.w_heat_base = 1.4
+        self.w_heat_loss = 0.015
+        self.heat_samples = 0
+        self.w_cool_loss = 0.012
+        self.w_cool_offset = 0.02
+        self.cool_samples = 0
+        self.min_outdoor_seen = None
+        self.max_outdoor_seen = None
+        self.learned_min_temp = None
+        self.learned_max_temp = None
+        self.feedback_history = []
+        self.underheat_minutes_week = 0.0
+        self.boiler_off_minutes_week = 0.0
+        self.boiler_off_hours = {}
+        self.ventilation_seconds_week = 0.0
+        self.ventilation_temp_drop_week = 0.0
+        self.delta_t_sum = 0.0
+        self.delta_t_samples = 0
+        self.ml_snapshots = []
 
     def train_physics_step(
         self,
@@ -413,11 +499,8 @@ class RoomMLState:
                         )
                         tips.append(txt)
                         actionable.append({
-                            "description": txt,
-                            "schedule_entity_id": s_eid,
-                            "slot_index": idx,
-                            "new_start": new_start,
-                            "new_temp": None,
+                            "description": txt, "schedule_entity_id": s_eid,
+                            "slot_index": idx, "new_start": new_start, "new_temp": None,
                         })
                     elif needed_min <= 12 and (start_total % 60) in (30, 40) and self.underheat_minutes_week < 15:
                         suggest_total = start_total + 10
@@ -428,11 +511,8 @@ class RoomMLState:
                         )
                         tips.append(txt)
                         actionable.append({
-                            "description": txt,
-                            "schedule_entity_id": s_eid,
-                            "slot_index": idx,
-                            "new_start": new_start,
-                            "new_temp": None,
+                            "description": txt, "schedule_entity_id": s_eid,
+                            "slot_index": idx, "new_start": new_start, "new_temp": None,
                         })
 
             for idx, cur_s in enumerate(slots):
@@ -461,11 +541,8 @@ class RoomMLState:
                             )
                             tips.append(txt)
                             actionable.append({
-                                "description": txt,
-                                "schedule_entity_id": s_eid,
-                                "slot_index": idx,
-                                "new_start": None,
-                                "new_temp": new_sug,
+                                "description": txt, "schedule_entity_id": s_eid,
+                                "slot_index": idx, "new_start": None, "new_temp": new_sug,
                             })
                     elif avg_d >= 0.4:
                         new_sug = round(min(ceil_t, c_t + 0.5) * 2) / 2
@@ -476,11 +553,8 @@ class RoomMLState:
                             )
                             tips.append(txt)
                             actionable.append({
-                                "description": txt,
-                                "schedule_entity_id": s_eid,
-                                "slot_index": idx,
-                                "new_start": None,
-                                "new_temp": new_sug,
+                                "description": txt, "schedule_entity_id": s_eid,
+                                "slot_index": idx, "new_start": None, "new_temp": new_sug,
                             })
 
                 dead_mins = sum(self.boiler_off_hours.get(f"{h:02d}", 0) for h in range(sh, min(24, eh)))
@@ -492,11 +566,8 @@ class RoomMLState:
                     )
                     tips.append(txt)
                     actionable.append({
-                        "description": txt,
-                        "schedule_entity_id": s_eid,
-                        "slot_index": idx,
-                        "new_start": None,
-                        "new_temp": safe_low,
+                        "description": txt, "schedule_entity_id": s_eid,
+                        "slot_index": idx, "new_start": None, "new_temp": safe_low,
                     })
 
         return tips, summary_lines, actionable
@@ -539,4 +610,5 @@ class RoomMLState:
         filtered.setdefault("boiler_off_hours", {})
         filtered.setdefault("boiler_off_minutes_week", 0.0)
         filtered.setdefault("window_entities", [])
+        filtered.setdefault("ml_snapshots", [])
         return cls(**filtered)
