@@ -2,7 +2,7 @@
 
 DOMAIN = "heating_copilot"
 STORAGE_KEY = f"{DOMAIN}_ml_state"
-STORAGE_VERSION = 1
+STORAGE_VERSION = 2  # v2.4: adds annual_archives, archive-import state, auto-rollover flag
 
 CONF_OUTDOOR_SENSOR = "outdoor_sensor"
 CONF_UNIT_PRICE = "unit_price"
@@ -28,7 +28,14 @@ DEFAULT_KWH_PER_UNIT = 2.2
 DEFAULT_REMINDER_DAYS = 7
 DEFAULT_NOTIFY_SERVICE = ""
 
-# VDI 2067 degree days per month (Jan..Dec, sum = 1000) directly from Techem bill
+# Techem hardware counter maximum (overflow detection)
+MAX_TECHEM_COUNTER = 4400.0
+
+# Auto-rollover thresholds (Silvester-Schutz)
+AUTO_ROLLOVER_MIN_OLD = MAX_TECHEM_COUNTER - 100.0   # 4300
+AUTO_ROLLOVER_MAX_NEW = 10.0                          # ~0
+
+# VDI 2067 degree days per month (Jan..Dec, sum = 1000) from Techem bill
 VDI_MONTHLY_WEIGHTS = (
     170.0, 150.0, 130.0, 80.0, 40.0, 13.04,
     13.48, 13.48, 30.0, 80.0, 120.0, 160.0,
@@ -39,4 +46,14 @@ TIME_BLOCKS = (
     ("Tag (10-17)", 10, 17),
     ("Abend (17-22)", 17, 22),
     ("Nacht (22-05)", 22, 5),
+)
+
+MONTH_NAMES = (
+    "Januar", "Februar", "Maerz", "April", "Mai", "Juni",
+    "Juli", "August", "September", "Oktober", "November", "Dezember",
+)
+
+MONTH_SHORT = (
+    "Jan", "Feb", "Mar", "Apr", "Mai", "Jun",
+    "Jul", "Aug", "Sep", "Okt", "Nov", "Dez",
 )
