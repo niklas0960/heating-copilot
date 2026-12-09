@@ -182,7 +182,7 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.current_month_str = str(stored.get("current_month_str", self.current_month_str))
             self.daily_units_acc = float(stored.get("daily_units_acc", 0.0))
             self.monthly_units_acc = float(stored.get("monthly_units_acc", 0.0))
-            # v2.4 new fields
+            # v2.2 new fields
             self.archive_year = int(stored.get("archive_year", self.archive_year))
             self.archive_start_month = int(stored.get("archive_start_month", 1))
             self.archive_end_month = int(stored.get("archive_end_month", 12))
