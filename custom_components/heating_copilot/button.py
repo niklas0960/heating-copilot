@@ -1,4 +1,4 @@
-"""Button platform for booking readings, applying tips, and ML resets."""
+"""Button platform for booking readings, tip actions, history edits & ML resets."""
 
 from __future__ import annotations
 
@@ -22,7 +22,9 @@ async def async_setup_entry(
     async_add_entities(
         [
             BookReadingsButton(coordinator, entry),
-            ApplyNextTipButton(coordinator, entry),
+            ApplySelectedTipButton(coordinator, entry),
+            SnoozeSelectedTipButton(coordinator, entry),
+            ApplyHistoryCorrectionButton(coordinator, entry),
             ResetHoursButton(coordinator, entry),
             ResetAllButton(coordinator, entry),
         ]
@@ -54,16 +56,40 @@ class BookReadingsButton(BaseCopilotButton):
         await self.coordinator.async_book_all_readings()
 
 
-class ApplyNextTipButton(BaseCopilotButton):
-    _attr_name = "Tipp in Scheduler uebernehmen"
-    _attr_icon = "mdi:calendar-edit"
+class ApplySelectedTipButton(BaseCopilotButton):
+    _attr_name = "Ausgewaehlten Tipp uebernehmen"
+    _attr_icon = "mdi:calendar-check"
 
     def __init__(self, coordinator: HeatingCopilotCoordinator, entry: ConfigEntry) -> None:
         super().__init__(coordinator, entry)
-        self._attr_unique_id = f"{entry.entry_id}_apply_next_tip"
+        self._attr_unique_id = f"{entry.entry_id}_apply_selected_tip"
 
     async def async_press(self) -> None:
-        await self.coordinator.async_apply_next_tip()
+        await self.coordinator.async_apply_selected_tip()
+
+
+class SnoozeSelectedTipButton(BaseCopilotButton):
+    _attr_name = "Tipp 14 Tage ausblenden"
+    _attr_icon = "mdi:eye-off-outline"
+
+    def __init__(self, coordinator: HeatingCopilotCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_snooze_selected_tip"
+
+    async def async_press(self) -> None:
+        await self.coordinator.async_snooze_selected_tip()
+
+
+class ApplyHistoryCorrectionButton(BaseCopilotButton):
+    _attr_name = "Historie Korrektur anwenden"
+    _attr_icon = "mdi:database-edit"
+
+    def __init__(self, coordinator: HeatingCopilotCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_apply_history_correction"
+
+    async def async_press(self) -> None:
+        await self.coordinator.async_apply_history_correction()
 
 
 class ResetHoursButton(BaseCopilotButton):
