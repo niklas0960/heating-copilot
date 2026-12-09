@@ -54,10 +54,15 @@ views:
           - type: tile
             entity: sensor.heating_copilot_techem_einheiten_gesamt
             name: Einheiten gesamt
+          
           - type: heading
-            heading: Neue Techem-Ablesung eintragen
+            heading: 📝 Neue Techem-Ablesung (Aktuelles Jahr)
             heading_style: title
             icon: mdi:counter
+          - type: markdown
+            content: >
+              Trage hier die **aktuellen Zählerstände** ein, wenn du abliest.
+              Klicke danach auf "Alle Stände verbuchen".
           - type: custom:auto-entities
             card:
               type: entities
@@ -66,8 +71,7 @@ views:
               include:
                 - integration: heating_copilot
                   domain: number
-              exclude:
-                - entity_id: number.heating_copilot_*
+                  search: "*aktueller_stand*"
             sort:
               method: friendly_name
           - type: button
@@ -89,7 +93,7 @@ views:
             content: >
               {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'period_overview_markdown') or 'Lade Daten...' }}
           - type: markdown
-            title: Verbrauch & Kosten pro Raum
+            title: Verbrauch & Kosten pro Raum (Aktuell)
             content: >
               {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'cost_table') or 'Lade Daten...' }}
           - type: markdown
@@ -100,38 +104,15 @@ views:
             title: Ablese-Historie & Jahres-Archiv
             content: >
               {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'history_markdown') or 'Noch keine Historie.' }}
+          
           - type: heading
-            heading: Zähler-Verwaltung & Historie-Korrektur
+            heading: 🗄️ Zähler-Verwaltung
             heading_style: title
             icon: mdi:database-edit
           - type: entities
             entities:
-              - entity: select.heating_copilot_historie_eintrag
-                name: Ablesung wählen
-              - entity: select.heating_copilot_historie_raum
-                name: Raum wählen
-              - entity: number.heating_copilot_historie_korrekturwert
-                name: Korrigierter Zählerstand
               - entity: switch.heating_copilot_historie_entsperren
                 name: Verwaltung entsperren (Schutz 1)
-          - type: button
-            entity: button.heating_copilot_historie_korrektur_anwenden
-            name: Historie-Korrektur anwenden
-            icon: mdi:database-edit
-            show_state: false
-            tap_action:
-              action: toggle
-              confirmation:
-                text: "Diesen Zählerwert korrigieren und Folgekosten neu berechnen?"
-          - type: button
-            entity: button.heating_copilot_historie_eintrag_loeschen
-            name: Ausgewählten Historien-Eintrag löschen
-            icon: mdi:database-remove
-            show_state: false
-            tap_action:
-              action: toggle
-              confirmation:
-                text: "Diesen Ablese-Eintrag endgültig löschen?"
           - type: button
             entity: button.heating_copilot_staende_als_basis_initialisieren
             name: Stände als Basis initialisieren (Tag 0 setzen)
@@ -141,36 +122,19 @@ views:
             tap_action:
               action: toggle
               confirmation:
-                text: "Wirklich alle aktuellen Zählerstände als sauberen Tag 0 festlegen und alte falsche Buchungen löschen?"
-          - type: button
-            entity: button.heating_copilot_vorjahr_2024_nachtraeglich_einpflegen
-            name: Vorjahr 2024 (Mai-Dez) einpflegen — Preset
-            icon: mdi:archive-arrow-down
-            show_state: false
-            tap_action:
-              action: toggle
-              confirmation:
-                text: "Echte Techem-Abrechnung von 2024 (Mai-Dez, 3.384 Einheiten / 669,22 €) als Vergleich archivieren?"
-          - type: button
-            entity: button.heating_copilot_jahreswechsel_durchfuehren
-            name: Jahreswechsel manuell durchführen (Silvester)
-            icon: mdi:calendar-sync
-            show_state: false
-            tap_action:
-              action: toggle
-              confirmation:
-                text: "Altes Jahr archivieren und Zähler für das neue Kalenderjahr auf 0 starten?"
+                text: "Wirklich alle aktuellen Zählerstände als sauberen Tag 0 festlegen und alte Buchungen für das aktuelle Jahr löschen?"
 
           - type: heading
-            heading: Archiv-Jahre manuell pflegen
+            heading: 📥 Vorjahre archivieren (Schritt für Schritt)
             heading_style: title
-            icon: mdi:archive-cog
+            icon: mdi:archive-arrow-down
           - type: markdown
             content: >
-              Wähle **Jahr**, **Start- & End-Monat** und trage **Einheiten** sowie **Kosten**
-              für diesen Zeitraum ein. Mit dem Button „Archiv Jahr einpflegen" wird das Jahr
-              in die Vergleichsliste aufgenommen (bestehende Einträge mit gleichem Jahr werden
-              überschrieben). Vor dem Ändern **Verwaltung entsperren (Schutz 1)** einschalten!
+              **Schritt 1:** Wähle das Jahr und den Zeitraum aus.
+              **Schritt 2:** Trage die Zählerstände (Einheiten) und Kosten **pro Raum** ein.
+              **Schritt 3:** Klicke auf "Archiv-Jahr jetzt einpflegen".
+              
+              *(Vor dem Ändern den Schalter „Verwaltung entsperren“ oben auf EIN stellen!)*
           - type: entities
             entities:
               - entity: select.heating_copilot_archiv_jahr
@@ -179,19 +143,41 @@ views:
                 name: Start-Monat
               - entity: select.heating_copilot_archiv_end_monat
                 name: End-Monat
-              - entity: number.heating_copilot_archiv_einheiten
-                name: Einheiten (Zeitraum)
-              - entity: number.heating_copilot_archiv_kosten
-                name: Kosten € (Zeitraum)
+          
+          - type: custom:auto-entities
+            card:
+              type: entities
+              title: Einheiten pro Raum (Archiv)
+            filter:
+              include:
+                - integration: heating_copilot
+                  domain: number
+                  search: "*archiv_einheiten*"
+            sort:
+              method: friendly_name
+          
+          - type: custom:auto-entities
+            card:
+              type: entities
+              title: Kosten € pro Raum (Archiv)
+            filter:
+              include:
+                - integration: heating_copilot
+                  domain: number
+                  search: "*archiv_kosten*"
+            sort:
+              method: friendly_name
+
           - type: button
             entity: button.heating_copilot_archiv_jahr_einpflegen
-            name: Archiv-Jahr einpflegen
+            name: Archiv-Jahr jetzt einpflegen
             icon: mdi:archive-plus
             show_state: false
             tap_action:
               action: toggle
               confirmation:
-                text: "Dieses Jahr mit den eingegebenen Werten archivieren? (gleiches Jahr wird überschrieben)"
+                text: "Dieses Jahr mit den eingegebenen Werten archivieren? (Gleiches Jahr wird überschrieben)"
+          
           - type: entities
             entities:
               - entity: select.heating_copilot_archiv_eintrag_waehlen
