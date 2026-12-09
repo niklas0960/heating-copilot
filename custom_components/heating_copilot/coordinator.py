@@ -89,13 +89,14 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.history_correction_value: float = 0.0
         self.history_unlock: bool = False
 
-        # Manual archive-import state (per-year + per-period)
+        # Manual archive-import state (per-year + per-period + per-room)
         self.archive_year: int = dt_util.now().year - 1
         self.archive_start_month: int = 1
         self.archive_end_month: int = 12
         self.archive_units: float = 0.0
         self.archive_cost_eur: float = 0.0
-        self.archive_unit_price: float = DEFAULT_UNIT_PRICE
+        self.archive_room_units: dict[str, float] = {}
+        self.archive_room_costs: dict[str, float] = {}
         self.selected_archive_label: str = ""
 
         # Auto-rollover tracking
@@ -188,13 +189,11 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.daily_units_acc = float(stored.get("daily_units_acc", 0.0))
             self.monthly_units_acc = float(stored.get("monthly_units_acc", 0.0))
             
-            # Neue Felder mit Fallback
             self.archive_year = int(stored.get("archive_year", self.archive_year))
             self.archive_start_month = int(stored.get("archive_start_month", 1))
             self.archive_end_month = int(stored.get("archive_end_month", 12))
             self.archive_units = float(stored.get("archive_units", 0.0))
             self.archive_cost_eur = float(stored.get("archive_cost_eur", 0.0))
-            self.archive_unit_price = float(stored.get("archive_unit_price", DEFAULT_UNIT_PRICE))
             self._last_auto_rollover_year = int(stored.get("last_auto_rollover_year", 0))
 
         now_iso = dt_util.utcnow().isoformat()
@@ -264,7 +263,6 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "archive_end_month": self.archive_end_month,
                     "archive_units": self.archive_units,
                     "archive_cost_eur": self.archive_cost_eur,
-                    "archive_unit_price": self.archive_unit_price,
                     "last_auto_rollover_year": self._last_auto_rollover_year,
                 }
             )
@@ -275,8 +273,6 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if self._unsub_state:
             self._unsub_state()
             self._unsub_state = None
-
-    # --- (Restliche Methoden bleiben exakt gleich, bis auf _build_snapshot) ---
 
     async def async_set_adaptive_weather(self, enabled: bool) -> None:
         self.adaptive_weather_enabled = enabled
@@ -309,7 +305,13 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.async_set_updated_data(self._build_snapshot())
 
     async def async_set_archive_year(self, year: int) -> None:
-        self.archive_year = max(2000, min(2100, int(year)))
+        new_year = max(2000, min(2100, int(year)))
+        if new_year != self.archive_year:
+            self.archive_year = new_year
+            self.archive_room_units.clear()
+            self.archive_room_costs.clear()
+            self.archive_units = 0.0
+            self.archive_cost_eur = 0.0
         self.async_set_updated_data(self._build_snapshot())
 
     async def async_set_archive_start_month(self, month: int) -> None:
@@ -320,16 +322,12 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.archive_end_month = max(1, min(12, int(month)))
         self.async_set_updated_data(self._build_snapshot())
 
-    async def async_set_archive_units(self, units: float) -> None:
-        self.archive_units = max(0.0, float(units))
-        if self.archive_units > 0:
-            self.archive_unit_price = self.archive_cost_eur / self.archive_units
+    async def async_set_archive_room_units(self, room_id: str, units: float) -> None:
+        self.archive_room_units[room_id] = max(0.0, float(units))
         self.async_set_updated_data(self._build_snapshot())
 
-    async def async_set_archive_cost(self, cost: float) -> None:
-        self.archive_cost_eur = max(0.0, float(cost))
-        if self.archive_units > 0:
-            self.archive_unit_price = self.archive_cost_eur / self.archive_units
+    async def async_set_archive_room_cost(self, room_id: str, cost: float) -> None:
+        self.archive_room_costs[room_id] = max(0.0, float(cost))
         self.async_set_updated_data(self._build_snapshot())
 
     async def async_select_archive_label(self, label: str) -> None:
@@ -342,21 +340,32 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.async_set_updated_data(self._build_snapshot())
             return
 
-        if self.archive_units <= 0.0:
-            self._weather_action_status = "Bitte Einheiten > 0 eingeben!"
-            self.async_set_updated_data(self._build_snapshot())
-            return
-
         if self.archive_start_month > self.archive_end_month:
             self._weather_action_status = "Start-Monat muss <= End-Monat sein!"
             self.async_set_updated_data(self._build_snapshot())
             return
 
-        unit_price = (
-            self.archive_cost_eur / self.archive_units
-            if self.archive_units > 0
-            else DEFAULT_UNIT_PRICE
-        )
+        # Summiere die eingegebenen Raumwerte
+        total_u = sum(self.archive_room_units.values())
+        total_c = sum(self.archive_room_costs.values())
+
+        if total_u <= 0.0:
+            self._weather_action_status = "Bitte mindestens für einen Raum Einheiten > 0 eingeben!"
+            self.async_set_updated_data(self._build_snapshot())
+            return
+
+        unit_price = (total_c / total_u) if total_u > 0 else DEFAULT_UNIT_PRICE
+
+        rooms_data = {}
+        for rid, room in self.rooms.items():
+            u = self.archive_room_units.get(rid, 0.0)
+            c = self.archive_room_costs.get(rid, 0.0)
+            if u > 0 or c > 0:
+                rooms_data[rid] = {
+                    "name": room.name,
+                    "units": round(u, 1),
+                    "cost_eur": round(c, 2)
+                }
 
         self.annual_archives = [
             a for a in self.annual_archives if a.get("year") != self.archive_year
@@ -367,11 +376,11 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "start_month": self.archive_start_month,
                 "end_month": self.archive_end_month,
                 "timestamp": f"{self.archive_year}-12-31T23:59:59+01:00",
-                "total_units": round(self.archive_units, 1),
-                "total_cost_eur": round(self.archive_cost_eur, 2),
+                "total_units": round(total_u, 1),
+                "total_cost_eur": round(total_c, 2),
                 "unit_price": round(unit_price, 6),
                 "manual_import": True,
-                "rooms": {},
+                "rooms": rooms_data,
             }
         )
 
@@ -380,7 +389,7 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         em = MONTH_NAMES[self.archive_end_month - 1]
         self._weather_action_status = (
             f"✅ Archiv {self.archive_year} ({sm}-{em}) eingepflegt: "
-            f"{self.archive_units:.0f} Einh. / {self.archive_cost_eur:.2f} €"
+            f"{total_u:.0f} Einh. / {total_c:.2f} €"
         )
         await self._async_save_storage()
         self.async_set_updated_data(self._build_snapshot())
@@ -1317,7 +1326,6 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return self._build_snapshot_internal(live_schedules)
         except Exception as err:
             _LOGGER.error("Schwerwiegender Fehler im Snapshot: %s", err, exc_info=True)
-            # Fallback minimal, damit Entitäten nicht auf "unavailable" springen
             return {
                 "cost_today": 0.0, "cost_month": 0.0, "total_units": 0.0,
                 "cost_ytd": 0.0, "balance_ytd": 0.0, "annual_forecast": 0.0,
