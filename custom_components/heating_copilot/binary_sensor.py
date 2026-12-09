@@ -1,4 +1,4 @@
-"""Binary sensor platform for reading reminders and valve anomalies."""
+"""Binary sensor platform for reminders, anomalies and ventilation coach."""
 
 from __future__ import annotations
 
@@ -26,46 +26,45 @@ async def async_setup_entry(
         [
             ReadingDueBinarySensor(coordinator, entry),
             ValveAnomalyBinarySensor(coordinator, entry),
+            AiringNeededBinarySensor(coordinator, entry),
+            AiringDoneBinarySensor(coordinator, entry),
         ]
     )
 
 
-class ReadingDueBinarySensor(CoordinatorEntity[HeatingCopilotCoordinator], BinarySensorEntity):
+class BaseCopilotBinary(CoordinatorEntity[HeatingCopilotCoordinator], BinarySensorEntity):
     _attr_has_entity_name = True
+
+    def __init__(self, coordinator: HeatingCopilotCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator)
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name="Heating Copilot",
+            manufacturer="Custom",
+            model="Lokaler ML & Techem Manager",
+        )
+
+
+class ReadingDueBinarySensor(BaseCopilotBinary):
     _attr_name = "Ablesung faellig"
     _attr_icon = "mdi:bell-alert"
 
     def __init__(self, coordinator: HeatingCopilotCoordinator, entry: ConfigEntry) -> None:
-        super().__init__(coordinator)
+        super().__init__(coordinator, entry)
         self._attr_unique_id = f"{entry.entry_id}_reading_due"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, entry.entry_id)},
-            name="Heating Copilot",
-            manufacturer="Custom",
-            model="Lokaler ML & Techem Manager",
-        )
 
     @property
     def is_on(self) -> bool:
-        if not self.coordinator.data:
-            return False
-        return bool(self.coordinator.data.get("reading_due", False))
+        return bool(self.coordinator.data and self.coordinator.data.get("reading_due", False))
 
 
-class ValveAnomalyBinarySensor(CoordinatorEntity[HeatingCopilotCoordinator], BinarySensorEntity):
-    _attr_has_entity_name = True
+class ValveAnomalyBinarySensor(BaseCopilotBinary):
     _attr_name = "Ventil Anomalie"
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
 
     def __init__(self, coordinator: HeatingCopilotCoordinator, entry: ConfigEntry) -> None:
-        super().__init__(coordinator)
+        super().__init__(coordinator, entry)
         self._attr_unique_id = f"{entry.entry_id}_valve_anomaly"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, entry.entry_id)},
-            name="Heating Copilot",
-            manufacturer="Custom",
-            model="Lokaler ML & Techem Manager",
-        )
 
     @property
     def is_on(self) -> bool:
@@ -73,3 +72,29 @@ class ValveAnomalyBinarySensor(CoordinatorEntity[HeatingCopilotCoordinator], Bin
             return False
         rooms = self.coordinator.data.get("rooms", {})
         return any(bool(r.get("anomaly")) for r in rooms.values())
+
+
+class AiringNeededBinarySensor(BaseCopilotBinary):
+    _attr_name = "Lueften empfohlen"
+    _attr_icon = "mdi:window-open-variant"
+
+    def __init__(self, coordinator: HeatingCopilotCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_airing_needed"
+
+    @property
+    def is_on(self) -> bool:
+        return bool(self.coordinator.data and self.coordinator.data.get("airing_needed", False))
+
+
+class AiringDoneBinarySensor(BaseCopilotBinary):
+    _attr_name = "Lueftung beenden"
+    _attr_icon = "mdi:window-closed-variant"
+
+    def __init__(self, coordinator: HeatingCopilotCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_airing_done"
+
+    @property
+    def is_on(self) -> bool:
+        return bool(self.coordinator.data and self.coordinator.data.get("airing_done", False))
