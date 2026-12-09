@@ -1,4 +1,4 @@
-"""Switch platform for adaptive weather preheating."""
+"""Switch platform for adaptive weather preheating and reset safety lock."""
 
 from __future__ import annotations
 
@@ -19,25 +19,34 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator: HeatingCopilotCoordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([AdaptiveWeatherSwitch(coordinator, entry)])
+    async_add_entities(
+        [
+            AdaptiveWeatherSwitch(coordinator, entry),
+            ResetUnlockSwitch(coordinator, entry),
+        ]
+    )
 
 
-class AdaptiveWeatherSwitch(CoordinatorEntity[HeatingCopilotCoordinator], SwitchEntity):
-    """Enable/disable predictive weather schedule override."""
-
+class BaseCopilotSwitch(CoordinatorEntity[HeatingCopilotCoordinator], SwitchEntity):
     _attr_has_entity_name = True
-    _attr_name = "Adaptiver Wetter-Vorlauf"
-    _attr_icon = "mdi:weather-partly-cloudy"
 
     def __init__(self, coordinator: HeatingCopilotCoordinator, entry: ConfigEntry) -> None:
         super().__init__(coordinator)
-        self._attr_unique_id = f"{entry.entry_id}_adaptive_weather_switch"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, entry.entry_id)},
             name="Heating Copilot",
             manufacturer="Custom",
             model="Lokaler ML & Techem Manager",
         )
+
+
+class AdaptiveWeatherSwitch(BaseCopilotSwitch):
+    _attr_name = "Adaptiver Wetter-Vorlauf"
+    _attr_icon = "mdi:weather-partly-cloudy"
+
+    def __init__(self, coordinator: HeatingCopilotCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_adaptive_weather_switch"
 
     @property
     def is_on(self) -> bool:
@@ -48,3 +57,26 @@ class AdaptiveWeatherSwitch(CoordinatorEntity[HeatingCopilotCoordinator], Switch
 
     async def async_turn_off(self, **kwargs) -> None:
         await self.coordinator.async_set_adaptive_weather(False)
+
+
+class ResetUnlockSwitch(BaseCopilotSwitch):
+    """Safety unlock required before full ML reset executes."""
+
+    _attr_name = "Reset entsperren"
+    _attr_icon = "mdi:lock-open-alert"
+
+    def __init__(self, coordinator: HeatingCopilotCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_reset_unlock"
+
+    @property
+    def is_on(self) -> bool:
+        return bool(self.coordinator.reset_unlocked)
+
+    async def async_turn_on(self, **kwargs) -> None:
+        self.coordinator.reset_unlocked = True
+        self.async_write_ha_state()
+
+    async def async_turn_off(self, **kwargs) -> None:
+        self.coordinator.reset_unlocked = False
+        self.async_write_ha_state()
