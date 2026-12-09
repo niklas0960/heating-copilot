@@ -11,22 +11,24 @@ views:
             conditions:
               - condition: state
                 entity: binary_sensor.heating_copilot_ablesung_faellig
-                state: "on"
+                state: 'on'
             card:
               type: markdown
               content: >
-                ### 🔔 Ablesung fällig!
-                Seit **{{ states('sensor.heating_copilot_tage_seit_ablesung') }} Tagen** keine neuen Techem-Stände verbucht.
+                ### 🔔 Ablesung fällig! Seit **{{
+                states('sensor.heating_copilot_tage_seit_ablesung') }} Tagen**
+                keine neuen Techem-Stände verbucht.
           - type: conditional
             conditions:
               - condition: state
                 entity: binary_sensor.heating_copilot_ventil_anomalie
-                state: "on"
+                state: 'on'
             card:
               type: markdown
               content: >
-                ### 🚨 Ventil-Anomalie erkannt!
-                Ein Heizkörper zählt Techem-Einheiten ohne aktive Heizzeit – Details im Tab **Scheduler-Coach**.
+                ### 🚨 Ventil-Anomalie erkannt! Ein Heizkörper zählt
+                Techem-Einheiten ohne aktive Heizzeit – Details im Tab
+                **Scheduler-Coach**.
           - type: heading
             heading: Abrechnung & Budget-Kurs
             heading_style: title
@@ -54,7 +56,6 @@ views:
           - type: tile
             entity: sensor.heating_copilot_techem_einheiten_gesamt
             name: Einheiten gesamt
-          
           - type: heading
             heading: 📝 Neue Techem-Ablesung (Aktuelles Jahr)
             heading_style: title
@@ -71,7 +72,7 @@ views:
               include:
                 - integration: heating_copilot
                   domain: number
-                  search: "*aktueller_stand*"
+                  entity_id: '*aktueller_stand*'
             sort:
               method: friendly_name
           - type: button
@@ -81,7 +82,6 @@ views:
             show_state: false
             tap_action:
               action: toggle
-
       - type: grid
         cards:
           - type: heading
@@ -91,20 +91,23 @@ views:
           - type: markdown
             title: Tages-, Monats- & Vorjahresvergleich
             content: >
-              {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'period_overview_markdown') or 'Lade Daten...' }}
+              {{ state_attr('sensor.heating_copilot_heizkosten_bisher',
+              'period_overview_markdown') or 'Lade Daten...' }}
           - type: markdown
             title: Verbrauch & Kosten pro Raum (Aktuell)
             content: >
-              {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'cost_table') or 'Lade Daten...' }}
+              {{ state_attr('sensor.heating_copilot_heizkosten_bisher',
+              'cost_table') or 'Lade Daten...' }}
           - type: markdown
             title: Powercalc-Korrektur (echte Techem-Werte)
             content: >
-              {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'powercalc_table') or 'Erscheint nach der ersten Ablesung.' }}
+              {{ state_attr('sensor.heating_copilot_heizkosten_bisher',
+              'powercalc_table') or 'Erscheint nach der ersten Ablesung.' }}
           - type: markdown
             title: Ablese-Historie & Jahres-Archiv
             content: >
-              {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'history_markdown') or 'Noch keine Historie.' }}
-          
+              {{ state_attr('sensor.heating_copilot_heizkosten_bisher',
+              'history_markdown') or 'Noch keine Historie.' }}
           - type: heading
             heading: 🗄️ Zähler-Verwaltung
             heading_style: title
@@ -122,19 +125,21 @@ views:
             tap_action:
               action: toggle
               confirmation:
-                text: "Wirklich alle aktuellen Zählerstände als sauberen Tag 0 festlegen und alte Buchungen für das aktuelle Jahr löschen?"
-
+                text: >-
+                  Wirklich alle aktuellen Zählerstände als sauberen Tag 0
+                  festlegen und alte Buchungen für das aktuelle Jahr löschen?
           - type: heading
             heading: 📥 Vorjahre archivieren (Schritt für Schritt)
             heading_style: title
             icon: mdi:archive-arrow-down
           - type: markdown
             content: >
-              **Schritt 1:** Wähle das Jahr und den Zeitraum aus.
-              **Schritt 2:** Trage die Zählerstände (Einheiten) und Kosten **pro Raum** ein.
+              **Schritt 1:** Wähle das Jahr und den Zeitraum aus. **Schritt 2:**
+              Trage die Zählerstände (Einheiten) und Kosten **pro Raum** ein.
               **Schritt 3:** Klicke auf "Archiv-Jahr jetzt einpflegen".
-              
-              *(Vor dem Ändern den Schalter „Verwaltung entsperren“ oben auf EIN stellen!)*
+
+              *(Vor dem Ändern den Schalter „Verwaltung entsperren“ oben auf EIN
+              stellen!)*
           - type: entities
             entities:
               - entity: select.heating_copilot_archiv_jahr
@@ -143,7 +148,6 @@ views:
                 name: Start-Monat
               - entity: select.heating_copilot_archiv_end_monat
                 name: End-Monat
-          
           - type: custom:auto-entities
             card:
               type: entities
@@ -152,10 +156,9 @@ views:
               include:
                 - integration: heating_copilot
                   domain: number
-                  search: "*archiv_einheiten*"
+                  entity_id: '*archiv_einheiten*'
             sort:
               method: friendly_name
-          
           - type: custom:auto-entities
             card:
               type: entities
@@ -164,10 +167,9 @@ views:
               include:
                 - integration: heating_copilot
                   domain: number
-                  search: "*archiv_kosten*"
+                  entity_id: '*archiv_kosten*'
             sort:
               method: friendly_name
-
           - type: button
             entity: button.heating_copilot_archiv_jahr_einpflegen
             name: Archiv-Jahr jetzt einpflegen
@@ -176,8 +178,9 @@ views:
             tap_action:
               action: toggle
               confirmation:
-                text: "Dieses Jahr mit den eingegebenen Werten archivieren? (Gleiches Jahr wird überschrieben)"
-          
+                text: >-
+                  Dieses Jahr mit den eingegebenen Werten archivieren? (Gleiches
+                  Jahr wird überschrieben)
           - type: entities
             entities:
               - entity: select.heating_copilot_archiv_eintrag_waehlen
@@ -191,8 +194,7 @@ views:
             tap_action:
               action: toggle
               confirmation:
-                text: "Diesen Archiv-Eintrag endgültig löschen?"
-
+                text: Diesen Archiv-Eintrag endgültig löschen?
   - title: KI-Modell & Raumklima
     path: ml-gehirn
     icon: mdi:brain
@@ -234,12 +236,13 @@ views:
           - type: markdown
             title: Raum-Übersicht (Lernstand & Physik)
             content: >
-              {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'ml_table') or 'Sammle erste Lerndaten...' }}
+              {{ state_attr('sensor.heating_copilot_heizkosten_bisher',
+              'ml_table') or 'Sammle erste Lerndaten...' }}
           - type: markdown
             title: Transparentes Lernprotokoll (Warum X %?)
             content: >
-              {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'ml_detail_markdown') or 'Sammle Daten...' }}
-
+              {{ state_attr('sensor.heating_copilot_heizkosten_bisher',
+              'ml_detail_markdown') or 'Sammle Daten...' }}
       - type: grid
         cards:
           - type: heading
@@ -249,7 +252,8 @@ views:
           - type: markdown
             title: Hauptfresser & 1-°C-Sparhebel
             content: >
-              {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'efficiency_markdown') or 'Sammle Daten...' }}
+              {{ state_attr('sensor.heating_copilot_heizkosten_bisher',
+              'efficiency_markdown') or 'Sammle Daten...' }}
           - type: tile
             entity: binary_sensor.heating_copilot_lueften_empfohlen
             name: Lüften empfohlen
@@ -261,7 +265,8 @@ views:
           - type: markdown
             title: CO₂- & Stoßlüftungs-Coach
             content: >
-              {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'ventilation_markdown') or 'Suche Sensoren...' }}
+              {{ state_attr('sensor.heating_copilot_heizkosten_bisher',
+              'ventilation_markdown') or 'Suche Sensoren...' }}
           - type: history-graph
             title: Verlauf Training, Genauigkeit & Kosten (7 Tage)
             hours_to_show: 168
@@ -287,7 +292,9 @@ views:
             tap_action:
               action: toggle
               confirmation:
-                text: "Wirklich das ML-Training der letzten Stunden verwerfen? (Techem-Stände bleiben sicher)"
+                text: >-
+                  Wirklich das ML-Training der letzten Stunden verwerfen?
+                  (Techem-Stände bleiben sicher)
           - type: tile
             entity: switch.heating_copilot_reset_entsperren
             name: Komplett-Reset entsperren (Schutz 1)
@@ -300,8 +307,9 @@ views:
             tap_action:
               action: toggle
               confirmation:
-                text: "Wirklich ALLES ML-Training auf 0 % zurücksetzen? (Techem-Stände bleiben erhalten)"
-
+                text: >-
+                  Wirklich ALLES ML-Training auf 0 % zurücksetzen?
+                  (Techem-Stände bleiben erhalten)
   - title: Scheduler-Coach
     path: scheduler-coach
     icon: mdi:calendar-clock
@@ -324,7 +332,8 @@ views:
           - type: markdown
             title: Geprüfte Anpassungsvorschläge
             content: >
-              {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'tips_markdown') or 'Analysiere...' }}
+              {{ state_attr('sensor.heating_copilot_heizkosten_bisher',
+              'tips_markdown') or 'Analysiere...' }}
           - type: heading
             heading: Einzelnen Tipp steuern
             heading_style: title
@@ -345,7 +354,9 @@ views:
             tap_action:
               action: toggle
               confirmation:
-                text: "Diesen ausgewählten Tipp jetzt direkt in deinen Scheduler übernehmen?"
+                text: >-
+                  Diesen ausgewählten Tipp jetzt direkt in deinen Scheduler
+                  übernehmen?
           - type: button
             entity: button.heating_copilot_tipp_14_tage_ausblenden
             name: Diesen Tipp 14 Tage ausblenden
@@ -353,7 +364,6 @@ views:
             show_state: false
             tap_action:
               action: toggle
-
       - type: grid
         cards:
           - type: heading
@@ -363,4 +373,5 @@ views:
           - type: markdown
             title: Ausgelesene Scheduler-Pläne
             content: >
-              {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'scheduler_markdown') or 'Lese Zeitpläne...' }}
+              {{ state_attr('sensor.heating_copilot_heizkosten_bisher',
+              'scheduler_markdown') or 'Lese Zeitpläne...' }}
