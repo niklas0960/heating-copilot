@@ -56,6 +56,10 @@ async def async_setup_entry(
             coordinator, entry, "weather_status", "Wetter-Vorlauf Status",
             "mdi:weather-partly-cloudy", None, None, None,
         ),
+        CopilotGlobalSensor(
+            coordinator, entry, "next_tip_summary", "Naechster Scheduler Tipp",
+            "mdi:lightbulb-auto", None, None, None,
+        ),
     ]
 
     for rid, room in coordinator.rooms.items():
