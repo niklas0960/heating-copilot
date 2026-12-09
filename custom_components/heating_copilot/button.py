@@ -1,4 +1,4 @@
-"""Button platform for booking Techem readings."""
+"""Button platform for booking Techem readings and applying scheduler tips."""
 
 from __future__ import annotations
 
@@ -19,19 +19,19 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator: HeatingCopilotCoordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([BookReadingsButton(coordinator, entry)])
+    async_add_entities(
+        [
+            BookReadingsButton(coordinator, entry),
+            ApplyNextTipButton(coordinator, entry),
+        ]
+    )
 
 
-class BookReadingsButton(CoordinatorEntity[HeatingCopilotCoordinator], ButtonEntity):
-    """Book all entered Techem readings and recalibrate."""
-
+class BaseCopilotButton(CoordinatorEntity[HeatingCopilotCoordinator], ButtonEntity):
     _attr_has_entity_name = True
-    _attr_name = "Ablesung verbuchen"
-    _attr_icon = "mdi:check-decagram"
 
     def __init__(self, coordinator: HeatingCopilotCoordinator, entry: ConfigEntry) -> None:
         super().__init__(coordinator)
-        self._attr_unique_id = f"{entry.entry_id}_book_readings"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, entry.entry_id)},
             name="Heating Copilot",
@@ -39,5 +39,26 @@ class BookReadingsButton(CoordinatorEntity[HeatingCopilotCoordinator], ButtonEnt
             model="Lokaler ML & Techem Manager",
         )
 
+
+class BookReadingsButton(BaseCopilotButton):
+    _attr_name = "Ablesung verbuchen"
+    _attr_icon = "mdi:check-decagram"
+
+    def __init__(self, coordinator: HeatingCopilotCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_book_readings"
+
     async def async_press(self) -> None:
         await self.coordinator.async_book_all_readings()
+
+
+class ApplyNextTipButton(BaseCopilotButton):
+    _attr_name = "Tipp in Scheduler uebernehmen"
+    _attr_icon = "mdi:calendar-edit"
+
+    def __init__(self, coordinator: HeatingCopilotCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_apply_next_tip"
+
+    async def async_press(self) -> None:
+        await self.coordinator.async_apply_next_tip()
