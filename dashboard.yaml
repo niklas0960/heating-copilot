@@ -126,6 +126,36 @@ views:
           - type: tile
             entity: sensor.heating_copilot_wetter_vorlauf_status
             name: Wetter-Vorsteuerung
+          - type: heading
+            heading: Lern-Reset & Bastelei verwerfen
+            heading_style: title
+            icon: mdi:backup-restore
+          - type: tile
+            entity: number.heating_copilot_zuruecksetzen_zeitraum
+            name: Zeitraum verwerfen (Stunden)
+          - type: button
+            entity: button.heating_copilot_letzte_stunden_verwerfen
+            name: Letzte X Stunden verwerfen
+            icon: mdi:history
+            show_state: false
+            tap_action:
+              action: toggle
+              confirmation:
+                text: "Wirklich das ML-Training der letzten Stunden verwerfen? (Techem-Zählerstände bleiben sicher)"
+          - type: tile
+            entity: switch.heating_copilot_reset_entsperren
+            name: Komplett-Reset entsperren
+            color: red
+          - type: button
+            entity: button.heating_copilot_lernen_komplett_zuruecksetzen
+            name: Lernen komplett zurücksetzen
+            icon: mdi:delete-alert
+            show_state: false
+            tap_action:
+              action: toggle
+              confirmation:
+                text: "Wirklich ALLES ML-Training auf 0 % zurücksetzen? (Techem-Zählerstände bleiben erhalten)"
+
       - type: grid
         cards:
           - type: heading
