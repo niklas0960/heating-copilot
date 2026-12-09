@@ -1,4 +1,4 @@
-"""Switch platform for adaptive weather preheating and reset safety lock."""
+"""Switch platform for weather preheating, ML reset lock & history edit lock."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ async def async_setup_entry(
         [
             AdaptiveWeatherSwitch(coordinator, entry),
             ResetUnlockSwitch(coordinator, entry),
+            HistoryUnlockSwitch(coordinator, entry),
         ]
     )
 
@@ -60,8 +61,6 @@ class AdaptiveWeatherSwitch(BaseCopilotSwitch):
 
 
 class ResetUnlockSwitch(BaseCopilotSwitch):
-    """Safety unlock required before full ML reset executes."""
-
     _attr_name = "Reset entsperren"
     _attr_icon = "mdi:lock-open-alert"
 
@@ -79,4 +78,25 @@ class ResetUnlockSwitch(BaseCopilotSwitch):
 
     async def async_turn_off(self, **kwargs) -> None:
         self.coordinator.reset_unlocked = False
+        self.async_write_ha_state()
+
+
+class HistoryUnlockSwitch(BaseCopilotSwitch):
+    _attr_name = "Historie entsperren"
+    _attr_icon = "mdi:database-lock"
+
+    def __init__(self, coordinator: HeatingCopilotCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_history_unlock"
+
+    @property
+    def is_on(self) -> bool:
+        return bool(self.coordinator.history_unlock)
+
+    async def async_turn_on(self, **kwargs) -> None:
+        self.coordinator.history_unlock = True
+        self.async_write_ha_state()
+
+    async def async_turn_off(self, **kwargs) -> None:
+        self.coordinator.history_unlock = False
         self.async_write_ha_state()
