@@ -60,6 +60,10 @@ async def async_setup_entry(
             coordinator, entry, "next_tip_summary", "Naechster Scheduler Tipp",
             "mdi:lightbulb-auto", None, None, None,
         ),
+        CopilotGlobalSensor(
+            coordinator, entry, "forecast_accuracy", "Prognose Genauigkeit",
+            "mdi:target", PERCENTAGE, None, SensorStateClass.MEASUREMENT,
+        ),
     ]
 
     for rid, room in coordinator.rooms.items():
@@ -150,7 +154,7 @@ class CopilotGlobalSensor(CoordinatorEntity[HeatingCopilotCoordinator], SensorEn
             "efficiency_markdown": self.coordinator.data.get("efficiency_markdown", ""),
             "scheduler_markdown": self.coordinator.data.get("scheduler_markdown", ""),
             "ventilation_markdown": self.coordinator.data.get("ventilation_markdown", ""),
-            "next_tip_detail": self.coordinator.data.get("next_tip_detail", ""),
+            "history_markdown": self.coordinator.data.get("history_markdown", ""),
         }
 
 
