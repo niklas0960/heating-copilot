@@ -1,4 +1,4 @@
-"""Local online machine learning, comfort guardrails, and scheduler advisor."""
+"""Local online machine learning, comfort guardrails, and weather-aware scheduler advisor."""
 
 from __future__ import annotations
 
@@ -32,6 +32,22 @@ def detect_room_profile(name: str) -> str:
     return "living"
 
 
+def default_max_watts(name: str) -> int:
+    """Fallback radiator wattage matching user's measured radiators."""
+    low = name.lower()
+    if "unten" in low and "bad" in low:
+        return 700
+    if "oben" in low and "bad" in low:
+        return 750
+    if "flur" in low:
+        return 1350
+    if "ess" in low:
+        return 1450
+    if "schlaf" in low:
+        return 1950
+    return 1200
+
+
 def comfort_floor_for_hour(profile: str, hour: int, is_active_slot: bool = True) -> float:
     """Strict minimum comfort temperatures (prevents freezing or mould)."""
     if profile == "bathroom":
@@ -50,14 +66,12 @@ def comfort_floor_for_hour(profile: str, hour: int, is_active_slot: bool = True)
         if 8 <= hour < 22 and is_active_slot:
             return 17.5
         return 16.0
-    # living / dining / office
     if 7 <= hour < 22 and is_active_slot:
         return 19.5
     return 17.0
 
 
 def comfort_ceiling(profile: str) -> float:
-    """Sensible upper bound for suggestions."""
     if profile == "bathroom":
         return 23.5
     if profile in ("bedroom", "hallway"):
@@ -76,17 +90,11 @@ def profile_label_de(profile: str) -> str:
 
 @dataclass
 class ManualFeedback:
-    """Stores one user adjustment event."""
-
     timestamp: str
     block: str
     old_temp: float
     new_temp: float
     outdoor_temp: float
-
-    @property
-    def delta(self) -> float:
-        return self.new_temp - self.old_temp
 
 
 @dataclass
@@ -106,9 +114,10 @@ class RoomMLState:
     pending_reading: float = 0.0
     last_booking_date: str | None = None
 
-    # Tracked active runtime & energy
+    # Tracked active runtime & Powercalc energy
     heating_seconds_since_booking: float = 0.0
     heating_seconds_total: float = 0.0
+    powercalc_kwh_since_booking: float = 0.0
     underheat_minutes_week: float = 0.0
     boiler_off_minutes_week: float = 0.0
     boiler_off_hours: dict[str, int] = field(default_factory=dict)
@@ -120,6 +129,7 @@ class RoomMLState:
     # Learned Techem / Powercalc physics
     units_per_heating_hour: float = 0.0
     calibrated_watts: float = 0.0
+    powercalc_correction_factor: float = 1.0
     booking_count: int = 0
     last_period_efficiency: float = 0.0
     anomaly_warning: str = ""
@@ -150,6 +160,10 @@ class RoomMLState:
     def profile(self) -> str:
         return detect_room_profile(self.name)
 
+    @property
+    def nominal_max_watts(self) -> int:
+        return default_max_watts(self.name)
+
     def update_outdoor_span(self, outdoor_temp: float | None) -> None:
         if outdoor_temp is None:
             return
@@ -162,7 +176,8 @@ class RoomMLState:
         self,
         indoor_temp: float,
         outdoor_temp: float,
-        is_heating: bool,
+        is_heating_up: bool,
+        is_cooling_off: bool,
         window_open: bool,
         dt_minutes: float,
         observed_slope: float | None,
@@ -178,13 +193,13 @@ class RoomMLState:
         self.delta_t_samples += 1
         lr = 0.02
 
-        if is_heating:
+        if is_heating_up:
             pred = self.w_heat_base - self.w_heat_loss * delta_t
             err = max(-2.0, min(2.0, observed_slope - pred))
             self.w_heat_base = max(0.3, min(4.0, self.w_heat_base + lr * err))
             self.w_heat_loss = max(0.002, min(0.15, self.w_heat_loss - lr * 0.02 * err * delta_t))
             self.heat_samples += 1
-        else:
+        elif is_cooling_off:
             pred = -self.w_cool_loss * delta_t + self.w_cool_offset
             err = max(-1.5, min(1.5, observed_slope - pred))
             self.w_cool_loss = max(0.002, min(0.1, self.w_cool_loss - lr * 0.015 * err * delta_t))
@@ -229,10 +244,13 @@ class RoomMLState:
         indoor_temp: float,
         target_temp: float,
         outdoor_temp: float,
+        is_sunny_forecast: bool = False,
     ) -> int:
         if target_temp <= indoor_temp:
             return 0
         rate = self.predicted_heat_rate(indoor_temp, outdoor_temp)
+        if is_sunny_forecast and self.profile in ("living", "hallway"):
+            rate *= 1.15
         return max(5, min(120, round(((target_temp - indoor_temp) / rate) * 60)))
 
     def insulation_score(self) -> int:
@@ -259,13 +277,20 @@ class RoomMLState:
     def learning_progress_pct(self) -> int:
         return int(self.learning_breakdown()["total"])
 
-    def book_reading(self, new_reading: float, now: datetime, kwh_per_unit: float) -> dict[str, Any]:
+    def book_reading(
+        self,
+        new_reading: float,
+        now: datetime,
+        kwh_per_unit: float,
+        allow_learning_increment: bool = True,
+    ) -> dict[str, Any]:
         if new_reading < self.last_booked_reading:
             delta_units = new_reading
         else:
             delta_units = new_reading - self.last_booked_reading
 
         hours = self.heating_seconds_since_booking / 3600.0
+        pc_kwh = self.powercalc_kwh_since_booking
         self.anomaly_warning = ""
 
         days_elapsed = 1.0
@@ -274,34 +299,47 @@ class RoomMLState:
             days_elapsed = max(0.25, (now - prev_dt).total_seconds() / 86400.0)
 
         avg_delta_t = (self.delta_t_sum / self.delta_t_samples) if self.delta_t_samples > 0 else 15.0
-        if delta_units >= 0:
+        if delta_units > 0:
             self.last_period_efficiency = round(delta_units / max(1.0, avg_delta_t * days_elapsed), 3)
 
-        if delta_units > 5.0 and hours < 0.5:
+        if delta_units > 5.0 and hours < 0.5 and pc_kwh < 0.5:
             self.anomaly_warning = (
                 f"{self.name}: +{delta_units:.0f} Einheiten trotz {hours:.1f}h Heizzeit "
                 "(Ventilstift oder Montage pruefen!)"
             )
-        elif hours >= 0.5 and delta_units >= 0:
-            measured_rate = delta_units / hours
-            if self.units_per_heating_hour <= 0:
-                self.units_per_heating_hour = measured_rate
-            else:
-                self.units_per_heating_hour = 0.6 * self.units_per_heating_hour + 0.4 * measured_rate
-            self.calibrated_watts = round(self.units_per_heating_hour * kwh_per_unit * 1000.0)
+        elif allow_learning_increment and delta_units >= 0:
+            real_kwh = delta_units * kwh_per_unit
+            if pc_kwh >= 0.5 and real_kwh > 0:
+                # Calibrate user's Powercalc max_watt template factor directly
+                ratio = max(0.3, min(2.5, real_kwh / pc_kwh))
+                if self.booking_count == 0:
+                    self.powercalc_correction_factor = ratio
+                else:
+                    self.powercalc_correction_factor = 0.6 * self.powercalc_correction_factor + 0.4 * ratio
+                self.calibrated_watts = round(self.nominal_max_watts * self.powercalc_correction_factor)
+            if hours >= 0.5:
+                measured_rate = delta_units / hours
+                if self.units_per_heating_hour <= 0:
+                    self.units_per_heating_hour = measured_rate
+                else:
+                    self.units_per_heating_hour = 0.6 * self.units_per_heating_hour + 0.4 * measured_rate
+                if self.calibrated_watts <= 0:
+                    self.calibrated_watts = round(self.units_per_heating_hour * kwh_per_unit * 1000.0)
 
-        self.last_booked_reading = new_reading
-        self.pending_reading = new_reading
-        self.last_booking_date = now.isoformat()
-        self.heating_seconds_since_booking = 0.0
-        self.underheat_minutes_week = 0.0
-        self.boiler_off_minutes_week = 0.0
-        self.boiler_off_hours = {}
-        self.ventilation_seconds_week = 0.0
-        self.ventilation_temp_drop_week = 0.0
-        self.delta_t_sum = 0.0
-        self.delta_t_samples = 0
-        self.booking_count += 1
+        if allow_learning_increment:
+            self.last_booked_reading = new_reading
+            self.pending_reading = new_reading
+            self.last_booking_date = now.isoformat()
+            self.heating_seconds_since_booking = 0.0
+            self.powercalc_kwh_since_booking = 0.0
+            self.underheat_minutes_week = 0.0
+            self.boiler_off_minutes_week = 0.0
+            self.boiler_off_hours = {}
+            self.ventilation_seconds_week = 0.0
+            self.ventilation_temp_drop_week = 0.0
+            self.delta_t_sum = 0.0
+            self.delta_t_samples = 0
+            self.booking_count += 1
 
         return {
             "delta_units": delta_units,
@@ -313,7 +351,7 @@ class RoomMLState:
         bd = self.learning_breakdown()
         h_rate = self.predicted_heat_rate(indoor_temp, outdoor_temp)
         c_rate = self.predicted_cool_rate(indoor_temp, outdoor_temp)
-        preheat = self.predicted_preheat_minutes(indoor_temp, indoor_temp + 2.0, outdoor_temp)
+        preheat = self.predicted_preheat_minutes(indoor_t := indoor_temp, indoor_t + 2.0, outdoor_temp)
         span_txt = (
             f"{self.min_outdoor_seen:.1f} bis {self.max_outdoor_seen:.1f} °C ({bd['span']} °C)"
             if self.min_outdoor_seen is not None and self.max_outdoor_seen is not None
@@ -334,8 +372,8 @@ class RoomMLState:
             f"Wetter `{bd['weather_pct']}%` · Techem `{self.booking_count}/3` ({bd['techem_pct']}%)\n"
             f"- Physik heute: Aufheizen `+{h_rate:.2f} °C/h` · Abkühlen `{c_rate:.2f} °C/h` · "
             f"Vorlauf (+2°C): `{preheat} Min.` · Dämmung `{self.insulation_score()}/100`\n"
-            f"- Wetter: `{span_txt}` · Manuelle Eingriffe: `{fb_count}×` · "
-            f"Lüften: `{vent_min} Min.` (`-{self.ventilation_temp_drop_week:.1f} °C`, ~`{vent_eur:.2f} €`)"
+            f"- Powercalc bisher: `{self.powercalc_kwh_since_booking:.1f} kWh` · Eingriffe: `{fb_count}×` · "
+            f"Lüften: `{vent_min} Min.` (`-{self.ventilation_temp_drop_week:.1f} °C`, ~`{vent_eur:.2f} €`) · Wetter: `{span_txt}`"
         )
 
     def analyze_schedules(
@@ -343,8 +381,8 @@ class RoomMLState:
         schedules: list[dict[str, Any]],
         indoor_temp: float,
         outdoor_temp: float,
+        is_sunny: bool = False,
     ) -> tuple[list[str], list[str]]:
-        """Compare real Scheduler slots with learned room physics & comfort guardrails."""
         tips: list[str] = []
         summary_lines: list[str] = []
         prof = self.profile
@@ -362,22 +400,20 @@ class RoomMLState:
                 f"**{self.name}** ({days_txt}, nächster Schaltpunkt: {nxt}):\n" + " → ".join(slot_strs)
             )
 
-            # 1. Check heat-up transitions against learned preheat duration
             for idx in range(1, len(slots)):
                 prev_s = slots[idx - 1]
                 cur_s = slots[idx]
                 p_t = prev_s.get("temp")
                 c_t = cur_s.get("temp")
                 if p_t is not None and c_t is not None and (c_t - p_t) >= 1.5 and self.heat_samples >= 15:
-                    needed_min = self.predicted_preheat_minutes(p_t, c_t, outdoor_temp)
+                    needed_min = self.predicted_preheat_minutes(p_t, c_t, outdoor_temp, is_sunny)
                     sh, sm = map(int, cur_s["start"].split(":"))
                     start_total = sh * 60 + sm
-                    # Compare typical 20-min expectation vs actual physics
                     if needed_min >= 30 and self.underheat_minutes_week > 30:
                         suggest_total = max(0, start_total - min(25, needed_min - 20))
                         tips.append(
                             f"⏱️ **Scheduler {self.name} ({days_txt} `{cur_s['start']}` → {c_t}°C)**: "
-                            f"Bei {outdoor_temp:.1f}°C braucht der Sprung (+{c_t - p_t:.1f}°C) ca. **{needed_min} Min.** "
+                            f"Bei Prognose {outdoor_temp:.1f}°C braucht der Sprung (+{c_t - p_t:.1f}°C) ca. **{needed_min} Min.** "
                             f"Start auf **`{suggest_total // 60:02d}:{suggest_total % 60:02d} Uhr`** vorziehen."
                         )
                     elif needed_min <= 12 and (start_total % 60) in (30, 40) and self.underheat_minutes_week < 15:
@@ -385,10 +421,9 @@ class RoomMLState:
                         tips.append(
                             f"💰 **Scheduler {self.name} ({days_txt} `{cur_s['start']}` → {c_t}°C)**: "
                             f"Raum heizt heute sehr schnell (`{needed_min} Min.`). Start auf "
-                            f"**`{suggest_total // 60:02d}:{suggest_total % 60:02d} Uhr`** schieben spart Energie ohne Komfortverlust."
+                            f"**`{suggest_total // 60:02d}:{suggest_total % 60:02d} Uhr`** schieben spart Energie."
                         )
 
-            # 2. Match user feedback against exact active slots (strictly respecting comfort floors!)
             for cur_s in slots:
                 c_t = cur_s.get("temp")
                 if c_t is None:
@@ -417,26 +452,22 @@ class RoomMLState:
                         else:
                             tips.append(
                                 f"🛡️ **Scheduler {self.name} (`{cur_s['start']}–{cur_s['stop']}`)**: "
-                                f"Bleibt bei `{c_t}°C`, da sonst deine Komfort-/Schimmelgrenze (`{floor_t}°C`) unterschritten wird."
+                                f"Bleibt bei `{c_t}°C` (Schutz-Untergrenze `{floor_t}°C`)."
                             )
                     elif avg_d >= 0.4:
                         new_sug = round(min(ceil_t, c_t + 0.5) * 2) / 2
                         if new_sug > c_t:
                             tips.append(
                                 f"🔥 **Scheduler {self.name} (`{cur_s['start']}–{cur_s['stop']}`, {days_txt})**: "
-                                f"Du hast hier {len(slot_deltas)}× hochgedreht → für Komfort auf **`{new_sug}°C`** erhöhen."
+                                f"Du hast hier {len(slot_deltas)}× hochgedreht → auf **`{new_sug}°C`** erhöhen."
                             )
 
-                # 3. Check if slot hits dead boiler hours
-                dead_mins = sum(
-                    self.boiler_off_hours.get(f"{h:02d}", 0)
-                    for h in range(sh, min(24, eh))
-                )
+                dead_mins = sum(self.boiler_off_hours.get(f"{h:02d}", 0) for h in range(sh, min(24, eh)))
                 if dead_mins >= 45 and c_t > comfort_floor_for_hour(prof, sh, is_active_slot=False) + 0.5:
                     safe_low = comfort_floor_for_hour(prof, sh, is_active_slot=False)
                     tips.append(
                         f"⏳ **Scheduler {self.name} (`{cur_s['start']}–{cur_s['stop']}`)**: "
-                        f"{dead_mins} Min. Heiz-Versuch ohne Wärmezuwachs erkannt (Therme vermutlich aus) → "
+                        f"{dead_mins} Min. Heiz-Versuch ohne Wärmezuwachs (Therme aus) → "
                         f"auf Spar-Untergrenze **`{safe_low}°C`** absenken."
                     )
 
@@ -447,6 +478,7 @@ class RoomMLState:
         indoor_temp: float,
         outdoor_temp: float,
         schedules: list[dict[str, Any]] | None = None,
+        is_sunny: bool = False,
     ) -> tuple[list[str], list[str]]:
         tips: list[str] = []
         sched_lines: list[str] = []
@@ -455,12 +487,12 @@ class RoomMLState:
             tips.append(f"🚨 {self.anomaly_warning}")
 
         if schedules:
-            s_tips, sched_lines = self.analyze_schedules(schedules, indoor_temp, outdoor_temp)
+            s_tips, sched_lines = self.analyze_schedules(schedules, indoor_temp, outdoor_temp, is_sunny)
             tips.extend(s_tips)
 
         if self.ventilation_temp_drop_week >= 3.0:
             tips.append(
-                f"🪟 **{self.name}**: Beim Lueften gingen diese Woche {self.ventilation_temp_drop_week:.1f} °C verloren "
+                f"🪟 **{self.name}**: Beim Lueften gingen {self.ventilation_temp_drop_week:.1f} °C verloren "
                 "(kuerzer stosslueften spart Einheiten)."
             )
 
@@ -473,7 +505,6 @@ class RoomMLState:
     def from_dict(cls, data: dict[str, Any]) -> RoomMLState:
         valid = {f for f in cls.__dataclass_fields__}
         filtered = {k: v for k, v in data.items() if k in valid}
-        # Backwards-compatibility defaults
         filtered.setdefault("boiler_off_hours", {})
         filtered.setdefault("boiler_off_minutes_week", 0.0)
         filtered.setdefault("window_entities", [])
