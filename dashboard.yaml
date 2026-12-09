@@ -136,6 +136,21 @@ views:
             title: Konkrete Anpassungen für deinen Scheduler
             content: >
               {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'tips_markdown') or 'Analysiere...' }}
+          - type: tile
+            entity: sensor.heating_copilot_naechster_scheduler_tipp
+            name: Nächster anwendbarer Tipp
+            color: amber
+          - type: button
+            entity: button.heating_copilot_tipp_in_scheduler_uebernehmen
+            name: Tipp 1-Klick in Scheduler übernehmen
+            icon: mdi:calendar-edit
+            show_state: false
+            tap_action:
+              action: toggle
+          - type: markdown
+            title: CO₂- & Stoßlüftungs-Coach
+            content: >
+              {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'ventilation_markdown') or 'Suche Sensoren...' }}
           - type: markdown
             title: Aktive Scheduler-Pläne & nächster Schaltpunkt
             content: >
