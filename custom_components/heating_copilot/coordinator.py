@@ -1,4 +1,4 @@
-"""Coordinator for Heating Copilot: ML, Techem, Weather Preheating, Air Coach & 1-Click Scheduler."""
+"""Coordinator for Heating Copilot: ML, Techem, Weather Preheating, Air Coach, Reset & 1-Click Scheduler."""
 
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ def _slug(text: str) -> str:
 
 
 class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
-    """Manage local ML training, Techem, weather preheating, air coach & scheduler edit."""
+    """Manage local ML training, Techem, weather preheating, air coach & resets."""
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         super().__init__(hass, _LOGGER, name=DOMAIN, update_interval=timedelta(seconds=60))
@@ -74,6 +74,9 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._pending_actionable_tips: list[dict[str, Any]] = []
         self._applied_tip_keys: set[str] = set()
 
+        self.rollback_hours: float = 2.0
+        self.reset_unlocked: bool = False
+
     def _opt(self, key: str, default: Any) -> Any:
         return self.entry.options.get(key, self.entry.data.get(key, default))
 
@@ -88,7 +91,6 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return 5.0
 
     def _discover_air_sensors(self) -> None:
-        """Auto-discover CO2 (ALPSTUGA) & humidity (TIMMERFLOTTE/ALPSTUGA) per room."""
         ent_reg = er.async_get(self.hass)
         dev_reg = dr.async_get(self.hass)
 
@@ -192,6 +194,32 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         await self._async_save_storage()
         self.async_set_updated_data(self._build_snapshot())
 
+    async def async_reset_ml_hours(self) -> None:
+        """Discard ML training & feedback from the last X hours."""
+        now_utc = dt_util.utcnow()
+        hours = max(1.0, min(24.0, float(self.rollback_hours)))
+        for room in self.rooms.values():
+            room.rollback_hours(hours, now_utc)
+        self._weather_action_status = f"Letzte {round(hours)}h Lern-Daten sauber verworfen"
+        await self._async_save_storage()
+        self.async_set_updated_data(self._build_snapshot())
+
+    async def async_reset_ml_all(self) -> None:
+        """Reset all ML learning if safety unlock switch is ON."""
+        if not self.reset_unlocked:
+            self._weather_action_status = "Sicherheitssperre aktiv: Erst 'Reset entsperren' einschalten!"
+            self.async_set_updated_data(self._build_snapshot())
+            return
+
+        for room in self.rooms.values():
+            room.reset_ml_learning()
+        self.reset_unlocked = False
+        self._applied_tip_keys.clear()
+        self._preheated_triggers.clear()
+        self._weather_action_status = "Komplettes ML-Training sauber auf 0 % zurückgesetzt"
+        await self._async_save_storage()
+        self.async_set_updated_data(self._build_snapshot())
+
     @callback
     def _handle_climate_change(self, event: Event) -> None:
         if event.context.user_id is None:
@@ -249,7 +277,6 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.async_set_updated_data(self._build_snapshot())
 
     async def async_apply_next_tip(self) -> None:
-        """Apply the top actionable tip directly into Scheduler via scheduler.edit."""
         if not self._pending_actionable_tips:
             self._weather_action_status = "Kein anwendbarer Scheduler-Tipp offen"
             self.async_set_updated_data(self._build_snapshot())
@@ -633,6 +660,7 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     room.train_physics_step(
                         indoor_t, outdoor_t, is_heating_up, is_cooling_off, win_open, dt_min, obs_slope
                     )
+                room.take_ml_snapshot(now_utc)
             except Exception as err:
                 _LOGGER.debug("Fehler bei Raum-Update %s: %s", room.name, err)
 
@@ -721,7 +749,6 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     for wid in win_ids
                 )
 
-                # Air quality / Ventilation evaluation
                 co2_val: float | None = None
                 if room.co2_entity:
                     c_st = self.hass.states.get(room.co2_entity)
