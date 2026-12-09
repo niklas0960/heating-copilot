@@ -28,6 +28,12 @@ DEFAULT_KWH_PER_UNIT = 2.2
 DEFAULT_REMINDER_DAYS = 7
 DEFAULT_NOTIFY_SERVICE = ""
 
+# VDI 2067 degree days per month (Jan..Dec, sum = 1000) directly from Techem bill
+VDI_MONTHLY_WEIGHTS = (
+    170.0, 150.0, 130.0, 80.0, 40.0, 13.04,
+    13.48, 13.48, 30.0, 80.0, 120.0, 160.0,
+)
+
 TIME_BLOCKS = (
     ("Morgen (05-10)", 5, 10),
     ("Tag (10-17)", 10, 17),
