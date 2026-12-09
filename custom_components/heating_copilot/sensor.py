@@ -52,6 +52,10 @@ async def async_setup_entry(
             coordinator, entry, "days_since_reading", "Tage seit Ablesung",
             "mdi:calendar-clock", UnitOfTime.DAYS, None, SensorStateClass.MEASUREMENT,
         ),
+        CopilotGlobalSensor(
+            coordinator, entry, "weather_status", "Wetter-Vorlauf Status",
+            "mdi:weather-partly-cloudy", None, None, None,
+        ),
     ]
 
     for rid, room in coordinator.rooms.items():
