@@ -1,4 +1,4 @@
-"""Local online machine learning, comfort guardrails, and weather-aware scheduler advisor."""
+"""Local online machine learning, comfort guardrails, and scheduler advisor."""
 
 from __future__ import annotations
 
@@ -19,7 +19,6 @@ def _time_block_for_hour(hour: int) -> str:
 
 
 def detect_room_profile(name: str) -> str:
-    """Automatically classify room type from its name."""
     low = name.lower()
     if any(k in low for k in ("bad", "dusch", "wc", "toilette")):
         return "bathroom"
@@ -27,13 +26,10 @@ def detect_room_profile(name: str) -> str:
         return "bedroom"
     if any(k in low for k in ("flur", "diele", "gang", "eingang")):
         return "hallway"
-    if any(k in low for k in ("ess", "wohn", "kuech", "küch", "buero", "büro", "arbeit")):
-        return "living"
     return "living"
 
 
 def default_max_watts(name: str) -> int:
-    """Fallback radiator wattage matching user's measured radiators."""
     low = name.lower()
     if "unten" in low and "bad" in low:
         return 700
@@ -49,7 +45,6 @@ def default_max_watts(name: str) -> int:
 
 
 def comfort_floor_for_hour(profile: str, hour: int, is_active_slot: bool = True) -> float:
-    """Strict minimum comfort temperatures (prevents freezing or mould)."""
     if profile == "bathroom":
         if 5 <= hour < 10 and is_active_slot:
             return 21.0
@@ -99,7 +94,7 @@ class ManualFeedback:
 
 @dataclass
 class RoomMLState:
-    """Learned physical & behavioral model for one room."""
+    """Learned physical, behavioral & air-quality model for one room."""
 
     room_id: str
     name: str
@@ -107,6 +102,8 @@ class RoomMLState:
     powercalc_entity: str = ""
     window_entity: str = ""
     window_entities: list[str] = field(default_factory=list)
+    co2_entity: str = ""
+    humidity_entity: str = ""
 
     # Techem meters
     baseline_reading: float = 0.0
@@ -151,10 +148,11 @@ class RoomMLState:
     learned_max_temp: float | None = None
     feedback_history: list[dict[str, Any]] = field(default_factory=list)
 
-    # Ephemeral
+    # Ephemeral state
     last_temp: float | None = None
     last_temp_ts: str | None = None
     window_open_start_temp: float | None = None
+    window_open_minutes: float = 0.0
 
     @property
     def profile(self) -> str:
@@ -310,7 +308,6 @@ class RoomMLState:
         elif allow_learning_increment and delta_units >= 0:
             real_kwh = delta_units * kwh_per_unit
             if pc_kwh >= 0.5 and real_kwh > 0:
-                # Calibrate user's Powercalc max_watt template factor directly
                 ratio = max(0.3, min(2.5, real_kwh / pc_kwh))
                 if self.booking_count == 0:
                     self.powercalc_correction_factor = ratio
@@ -341,17 +338,13 @@ class RoomMLState:
             self.delta_t_samples = 0
             self.booking_count += 1
 
-        return {
-            "delta_units": delta_units,
-            "hours": hours,
-            "calibrated_watts": self.calibrated_watts,
-        }
+        return {"delta_units": delta_units, "hours": hours, "calibrated_watts": self.calibrated_watts}
 
     def detail_report(self, indoor_temp: float, outdoor_temp: float, unit_price: float) -> str:
         bd = self.learning_breakdown()
         h_rate = self.predicted_heat_rate(indoor_temp, outdoor_temp)
         c_rate = self.predicted_cool_rate(indoor_temp, outdoor_temp)
-        preheat = self.predicted_preheat_minutes(indoor_t := indoor_temp, indoor_t + 2.0, outdoor_temp)
+        preheat = self.predicted_preheat_minutes(indoor_temp, indoor_temp + 2.0, outdoor_temp)
         span_txt = (
             f"{self.min_outdoor_seen:.1f} bis {self.max_outdoor_seen:.1f} °C ({bd['span']} °C)"
             if self.min_outdoor_seen is not None and self.max_outdoor_seen is not None
@@ -382,13 +375,15 @@ class RoomMLState:
         indoor_temp: float,
         outdoor_temp: float,
         is_sunny: bool = False,
-    ) -> tuple[list[str], list[str]]:
+    ) -> tuple[list[str], list[str], list[dict[str, Any]]]:
         tips: list[str] = []
         summary_lines: list[str] = []
+        actionable: list[dict[str, Any]] = []
         prof = self.profile
         ceil_t = comfort_ceiling(prof)
 
         for sched in schedules:
+            s_eid = sched["entity_id"]
             days_txt = ", ".join(sched.get("weekdays") or ["täglich"])
             slots = sched.get("slots", [])
             if not slots:
@@ -411,20 +406,36 @@ class RoomMLState:
                     start_total = sh * 60 + sm
                     if needed_min >= 30 and self.underheat_minutes_week > 30:
                         suggest_total = max(0, start_total - min(25, needed_min - 20))
-                        tips.append(
-                            f"⏱️ **Scheduler {self.name} ({days_txt} `{cur_s['start']}` → {c_t}°C)**: "
-                            f"Bei Prognose {outdoor_temp:.1f}°C braucht der Sprung (+{c_t - p_t:.1f}°C) ca. **{needed_min} Min.** "
-                            f"Start auf **`{suggest_total // 60:02d}:{suggest_total % 60:02d} Uhr`** vorziehen."
+                        new_start = f"{suggest_total // 60:02d}:{suggest_total % 60:02d}:00"
+                        txt = (
+                            f"⏱️ **{self.name} ({days_txt} `{cur_s['start']}` → {c_t}°C)**: "
+                            f"Start auf **`{new_start[:5]} Uhr`** vorziehen (braucht {needed_min} Min.)."
                         )
+                        tips.append(txt)
+                        actionable.append({
+                            "description": txt,
+                            "schedule_entity_id": s_eid,
+                            "slot_index": idx,
+                            "new_start": new_start,
+                            "new_temp": None,
+                        })
                     elif needed_min <= 12 and (start_total % 60) in (30, 40) and self.underheat_minutes_week < 15:
                         suggest_total = start_total + 10
-                        tips.append(
-                            f"💰 **Scheduler {self.name} ({days_txt} `{cur_s['start']}` → {c_t}°C)**: "
-                            f"Raum heizt heute sehr schnell (`{needed_min} Min.`). Start auf "
-                            f"**`{suggest_total // 60:02d}:{suggest_total % 60:02d} Uhr`** schieben spart Energie."
+                        new_start = f"{suggest_total // 60:02d}:{suggest_total % 60:02d}:00"
+                        txt = (
+                            f"💰 **{self.name} ({days_txt} `{cur_s['start']}` → {c_t}°C)**: "
+                            f"Heizt sehr schnell ({needed_min} Min.) → Start auf **`{new_start[:5]} Uhr`** schieben."
                         )
+                        tips.append(txt)
+                        actionable.append({
+                            "description": txt,
+                            "schedule_entity_id": s_eid,
+                            "slot_index": idx,
+                            "new_start": new_start,
+                            "new_temp": None,
+                        })
 
-            for cur_s in slots:
+            for idx, cur_s in enumerate(slots):
                 c_t = cur_s.get("temp")
                 if c_t is None:
                     continue
@@ -444,34 +455,51 @@ class RoomMLState:
                     if avg_d <= -0.4:
                         new_sug = round(max(floor_t, c_t - 0.5) * 2) / 2
                         if new_sug < c_t:
-                            tips.append(
-                                f"💡 **Scheduler {self.name} (`{cur_s['start']}–{cur_s['stop']}`, {days_txt})**: "
-                                f"Du hast hier {len(slot_deltas)}× runtergeregelt → von `{c_t}°C` auf **`{new_sug}°C`** "
-                                f"senken *(Schutz-Untergrenze: {floor_t}°C)*."
+                            txt = (
+                                f"💡 **{self.name} (`{cur_s['start']}–{cur_s['stop']}`, {days_txt})**: "
+                                f"{len(slot_deltas)}× runtergeregelt → auf **`{new_sug}°C`** senken (Min: {floor_t}°C)."
                             )
-                        else:
-                            tips.append(
-                                f"🛡️ **Scheduler {self.name} (`{cur_s['start']}–{cur_s['stop']}`)**: "
-                                f"Bleibt bei `{c_t}°C` (Schutz-Untergrenze `{floor_t}°C`)."
-                            )
+                            tips.append(txt)
+                            actionable.append({
+                                "description": txt,
+                                "schedule_entity_id": s_eid,
+                                "slot_index": idx,
+                                "new_start": None,
+                                "new_temp": new_sug,
+                            })
                     elif avg_d >= 0.4:
                         new_sug = round(min(ceil_t, c_t + 0.5) * 2) / 2
                         if new_sug > c_t:
-                            tips.append(
-                                f"🔥 **Scheduler {self.name} (`{cur_s['start']}–{cur_s['stop']}`, {days_txt})**: "
-                                f"Du hast hier {len(slot_deltas)}× hochgedreht → auf **`{new_sug}°C`** erhöhen."
+                            txt = (
+                                f"🔥 **{self.name} (`{cur_s['start']}–{cur_s['stop']}`, {days_txt})**: "
+                                f"{len(slot_deltas)}× hochgedreht → auf **`{new_sug}°C`** erhöhen."
                             )
+                            tips.append(txt)
+                            actionable.append({
+                                "description": txt,
+                                "schedule_entity_id": s_eid,
+                                "slot_index": idx,
+                                "new_start": None,
+                                "new_temp": new_sug,
+                            })
 
                 dead_mins = sum(self.boiler_off_hours.get(f"{h:02d}", 0) for h in range(sh, min(24, eh)))
-                if dead_mins >= 45 and c_t > comfort_floor_for_hour(prof, sh, is_active_slot=False) + 0.5:
-                    safe_low = comfort_floor_for_hour(prof, sh, is_active_slot=False)
-                    tips.append(
-                        f"⏳ **Scheduler {self.name} (`{cur_s['start']}–{cur_s['stop']}`)**: "
-                        f"{dead_mins} Min. Heiz-Versuch ohne Wärmezuwachs (Therme aus) → "
-                        f"auf Spar-Untergrenze **`{safe_low}°C`** absenken."
+                safe_low = comfort_floor_for_hour(prof, sh, is_active_slot=False)
+                if dead_mins >= 45 and c_t > safe_low + 0.5:
+                    txt = (
+                        f"⏳ **{self.name} (`{cur_s['start']}–{cur_s['stop']}`)**: "
+                        f"{dead_mins} Min. Therme aus erkannt → auf **`{safe_low}°C`** absenken."
                     )
+                    tips.append(txt)
+                    actionable.append({
+                        "description": txt,
+                        "schedule_entity_id": s_eid,
+                        "slot_index": idx,
+                        "new_start": None,
+                        "new_temp": safe_low,
+                    })
 
-        return tips, summary_lines
+        return tips, summary_lines, actionable
 
     def generate_tips(
         self,
@@ -479,15 +507,18 @@ class RoomMLState:
         outdoor_temp: float,
         schedules: list[dict[str, Any]] | None = None,
         is_sunny: bool = False,
-    ) -> tuple[list[str], list[str]]:
+    ) -> tuple[list[str], list[str], list[dict[str, Any]]]:
         tips: list[str] = []
         sched_lines: list[str] = []
+        actionable: list[dict[str, Any]] = []
 
         if self.anomaly_warning:
             tips.append(f"🚨 {self.anomaly_warning}")
 
         if schedules:
-            s_tips, sched_lines = self.analyze_schedules(schedules, indoor_temp, outdoor_temp, is_sunny)
+            s_tips, sched_lines, actionable = self.analyze_schedules(
+                schedules, indoor_temp, outdoor_temp, is_sunny
+            )
             tips.extend(s_tips)
 
         if self.ventilation_temp_drop_week >= 3.0:
@@ -496,7 +527,7 @@ class RoomMLState:
                 "(kuerzer stosslueften spart Einheiten)."
             )
 
-        return tips, sched_lines
+        return tips, sched_lines, actionable
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
