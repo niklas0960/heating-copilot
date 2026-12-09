@@ -1,4 +1,4 @@
-"""Button platform for booking readings, tip actions, history edits/deletes & resets."""
+"""Button platform for booking, archive import/delete, history edits, resets & rollover."""
 
 from __future__ import annotations
 
@@ -22,6 +22,11 @@ async def async_setup_entry(
     async_add_entities(
         [
             BookReadingsButton(coordinator, entry),
+            InitializeBaseReadingsButton(coordinator, entry),
+            ImportArchiveButton(coordinator, entry),
+            DeleteArchiveButton(coordinator, entry),
+            InjectPastYear2024Button(coordinator, entry),
+            AnnualRolloverButton(coordinator, entry),
             ApplySelectedTipButton(coordinator, entry),
             SnoozeSelectedTipButton(coordinator, entry),
             ApplyHistoryCorrectionButton(coordinator, entry),
@@ -55,6 +60,66 @@ class BookReadingsButton(BaseCopilotButton):
 
     async def async_press(self) -> None:
         await self.coordinator.async_book_all_readings()
+
+
+class InitializeBaseReadingsButton(BaseCopilotButton):
+    _attr_name = "Staende als Basis initialisieren"
+    _attr_icon = "mdi:restart-alert"
+
+    def __init__(self, coordinator: HeatingCopilotCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_init_base_readings"
+
+    async def async_press(self) -> None:
+        await self.coordinator.async_initialize_base_readings()
+
+
+class ImportArchiveButton(BaseCopilotButton):
+    _attr_name = "Archiv Jahr einpflegen"
+    _attr_icon = "mdi:archive-plus"
+
+    def __init__(self, coordinator: HeatingCopilotCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_import_archive_year"
+
+    async def async_press(self) -> None:
+        await self.coordinator.async_import_archive_year()
+
+
+class DeleteArchiveButton(BaseCopilotButton):
+    _attr_name = "Archiv Eintrag loeschen"
+    _attr_icon = "mdi:archive-remove"
+
+    def __init__(self, coordinator: HeatingCopilotCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_delete_archive_year"
+
+    async def async_press(self) -> None:
+        await self.coordinator.async_delete_archive_year()
+
+
+class InjectPastYear2024Button(BaseCopilotButton):
+    _attr_name = "Vorjahr 2024 nachtraeglich einpflegen"
+    _attr_icon = "mdi:archive-arrow-down"
+
+    def __init__(self, coordinator: HeatingCopilotCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_inject_past_year"
+
+    async def async_press(self) -> None:
+        await self.coordinator.async_inject_2024_bill_archive()
+
+
+class AnnualRolloverButton(BaseCopilotButton):
+    _attr_name = "Jahreswechsel durchfuehren"
+    _attr_icon = "mdi:calendar-sync"
+
+    def __init__(self, coordinator: HeatingCopilotCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_annual_rollover"
+
+    async def async_press(self) -> None:
+        await self.coordinator.async_annual_rollover()
 
 
 class ApplySelectedTipButton(BaseCopilotButton):
