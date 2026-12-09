@@ -36,6 +36,14 @@ views:
             name: Heizkosten bisher
             color: amber
           - type: tile
+            entity: sensor.heating_copilot_heutige_heizkosten
+            name: Heute
+            color: amber
+          - type: tile
+            entity: sensor.heating_copilot_monatliche_heizkosten
+            name: Diesen Monat
+            color: orange
+          - type: tile
             entity: sensor.heating_copilot_budget_bilanz
             name: Guthaben / Nachzahlung
             color: green
@@ -77,6 +85,10 @@ views:
             heading_style: title
             icon: mdi:history
           - type: markdown
+            title: Tages-, Monats- & Jahresübersicht
+            content: >
+              {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'period_overview_markdown') or 'Lade Daten...' }}
+          - type: markdown
             title: Verbrauch & Kosten pro Raum
             content: >
               {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'cost_table') or 'Lade Daten...' }}
@@ -111,6 +123,15 @@ views:
               action: toggle
               confirmation:
                 text: "Wirklich den gewählten Historien-Wert überschreiben und alle Folgekosten & Lernwerte neu berechnen?"
+          - type: button
+            entity: button.heating_copilot_historie_eintrag_loeschen
+            name: Ausgewählten Historien-Eintrag löschen
+            icon: mdi:database-remove
+            show_state: false
+            tap_action:
+              action: toggle
+              confirmation:
+                text: "Wirklich diesen Ablese-Eintrag endgültig löschen und alle Statistiken neu berechnen?"
 
   - title: KI-Modell & Raumklima
     path: ml-gehirn
