@@ -28,6 +28,14 @@ async def async_setup_entry(
     coordinator: HeatingCopilotCoordinator = hass.data[DOMAIN][entry.entry_id]
     entities: list[SensorEntity] = [
         CopilotGlobalSensor(
+            coordinator, entry, "cost_today", "Heizkosten Heute",
+            "mdi:calendar-today", "EUR", SensorDeviceClass.MONETARY, SensorStateClass.TOTAL,
+        ),
+        CopilotGlobalSensor(
+            coordinator, entry, "cost_month", "Heizkosten Monat",
+            "mdi:calendar-month", "EUR", SensorDeviceClass.MONETARY, SensorStateClass.TOTAL,
+        ),
+        CopilotGlobalSensor(
             coordinator, entry, "cost_ytd", "Heizkosten bisher",
             "mdi:cash-multiple", "EUR", SensorDeviceClass.MONETARY, SensorStateClass.TOTAL,
             include_reports=True,
@@ -49,6 +57,10 @@ async def async_setup_entry(
             "mdi:brain", PERCENTAGE, None, SensorStateClass.MEASUREMENT,
         ),
         CopilotGlobalSensor(
+            coordinator, entry, "forecast_accuracy", "Prognose Genauigkeit",
+            "mdi:target", PERCENTAGE, None, SensorStateClass.MEASUREMENT,
+        ),
+        CopilotGlobalSensor(
             coordinator, entry, "days_since_reading", "Tage seit Ablesung",
             "mdi:calendar-clock", UnitOfTime.DAYS, None, SensorStateClass.MEASUREMENT,
         ),
@@ -59,10 +71,6 @@ async def async_setup_entry(
         CopilotGlobalSensor(
             coordinator, entry, "next_tip_summary", "Naechster Scheduler Tipp",
             "mdi:lightbulb-auto", None, None, None,
-        ),
-        CopilotGlobalSensor(
-            coordinator, entry, "forecast_accuracy", "Prognose Genauigkeit",
-            "mdi:target", PERCENTAGE, None, SensorStateClass.MEASUREMENT,
         ),
     ]
 
@@ -155,6 +163,7 @@ class CopilotGlobalSensor(CoordinatorEntity[HeatingCopilotCoordinator], SensorEn
             "scheduler_markdown": self.coordinator.data.get("scheduler_markdown", ""),
             "ventilation_markdown": self.coordinator.data.get("ventilation_markdown", ""),
             "history_markdown": self.coordinator.data.get("history_markdown", ""),
+            "period_overview_markdown": self.coordinator.data.get("period_overview_markdown", ""),
         }
 
 
