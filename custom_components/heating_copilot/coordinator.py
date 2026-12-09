@@ -1,7 +1,8 @@
-"""Coordinator v2: MAE-verified ML, Editable Techem History, Weather Preheating & Tip Manager."""
+"""Coordinator v2.1: Adaptive Daily/Monthly/VDI-Annual Costs, Boiler-Off Pause & Deletable History."""
 
 from __future__ import annotations
 
+import calendar
 from datetime import datetime, timedelta
 import logging
 import re
@@ -40,6 +41,7 @@ from .const import (
     DOMAIN,
     STORAGE_KEY,
     STORAGE_VERSION,
+    VDI_MONTHLY_WEIGHTS,
 )
 from .ml_engine import RoomMLState
 
@@ -51,7 +53,7 @@ def _slug(text: str) -> str:
 
 
 class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
-    """Manage local ML training, editable Techem history, weather preheating & tips."""
+    """Manage local ML, adaptive daily/monthly/VDI costs, editable history & weather preheat."""
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         super().__init__(hass, _LOGGER, name=DOMAIN, update_interval=timedelta(seconds=60))
@@ -75,12 +77,17 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.snoozed_tips: dict[str, str] = {}
         self.selected_tip_label: str = ""
 
-        # Editable Techem history & locks
         self.reading_history: list[dict[str, Any]] = []
         self.selected_history_label: str = ""
         self.selected_history_room_name: str = ""
         self.history_correction_value: float = 0.0
         self.history_unlock: bool = False
+
+        # Daily / Monthly adaptive consumption accumulators
+        self.current_day_str: str = dt_util.now().strftime("%Y-%m-%d")
+        self.current_month_str: str = dt_util.now().strftime("%Y-%m")
+        self.daily_units_acc: float = 0.0
+        self.monthly_units_acc: float = 0.0
 
         self.rollback_hours: float = 2.0
         self.reset_unlocked: bool = False
@@ -141,6 +148,10 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.adaptive_weather_enabled = bool(stored.get("adaptive_weather_enabled", True))
             self.reading_history = list(stored.get("reading_history", []))
             self.snoozed_tips = dict(stored.get("snoozed_tips", {}))
+            self.current_day_str = str(stored.get("current_day_str", self.current_day_str))
+            self.current_month_str = str(stored.get("current_month_str", self.current_month_str))
+            self.daily_units_acc = float(stored.get("daily_units_acc", 0.0))
+            self.monthly_units_acc = float(stored.get("monthly_units_acc", 0.0))
 
         now_iso = dt_util.utcnow().isoformat()
         for idx, cfg in enumerate(self.entry.data.get(CONF_ROOMS, [])):
@@ -176,6 +187,33 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 room.boiler_off_hours = {}
             self.rooms[r_id] = room
 
+        # Expose legacy pre-v2.0 bookings in history so user can inspect & delete them cleanly
+        if not self.reading_history and any(r.booking_count > 0 for r in self.rooms.values()):
+            self.reading_history.append(
+                {
+                    "id": "0",
+                    "is_legacy": True,
+                    "timestamp": now_iso,
+                    "label": "#0 · Alt-Testbuchungen (vor Historie)",
+                    "unit_price": float(self._opt(CONF_UNIT_PRICE, DEFAULT_UNIT_PRICE)),
+                    "total_delta_units": 0.0,
+                    "total_cost_eur": 0.0,
+                    "rooms": {
+                        rid: {
+                            "name": r.name,
+                            "old_reading": r.last_booked_reading,
+                            "new_reading": r.last_booked_reading,
+                            "delta_units": 0.0,
+                            "cost_eur": 0.0,
+                            "hours": 0.0,
+                            "pc_kwh": 0.0,
+                            "efficiency": 0.0,
+                        }
+                        for rid, r in self.rooms.items()
+                    },
+                }
+            )
+
         if self.rooms and not self.selected_history_room_name:
             self.selected_history_room_name = next(iter(self.rooms.values())).name
         if self.reading_history and not self.selected_history_label:
@@ -198,6 +236,10 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "adaptive_weather_enabled": self.adaptive_weather_enabled,
                 "reading_history": self.reading_history,
                 "snoozed_tips": self.snoozed_tips,
+                "current_day_str": self.current_day_str,
+                "current_month_str": self.current_month_str,
+                "daily_units_acc": self.daily_units_acc,
+                "monthly_units_acc": self.monthly_units_acc,
             }
         )
 
@@ -232,11 +274,11 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.reset_unlocked = False
         self.snoozed_tips.clear()
         self._preheated_triggers.clear()
-        self._weather_action_status = "ML-Training sauber auf 0 % zurückgesetzt"
+        self._weather_action_status = "ML-Training sauber zurückgesetzt"
         await self._async_save_storage()
         self.async_set_updated_data(self._build_snapshot())
 
-    # ---------------- Editable History Logic ----------------
+    # ---------------- Editable & Deletable History ----------------
 
     def _sync_history_correction_value(self) -> None:
         for h in self.reading_history:
@@ -257,7 +299,6 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.async_set_updated_data(self._build_snapshot())
 
     async def async_apply_history_correction(self) -> None:
-        """Edit a past Techem reading & recalculate all downstream costs + ML calibration."""
         if not self.history_unlock:
             self._weather_action_status = "Sicherheitssperre: Erst 'Historie entsperren' einschalten!"
             self.async_set_updated_data(self._build_snapshot())
@@ -278,18 +319,50 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._recalculate_entire_history()
         self.history_unlock = False
         self._sync_history_correction_value()
-        self._weather_action_status = (
-            f"✅ Historie korrigiert ({self.selected_history_room_name} = {self.history_correction_value:.0f}) & neu kalibriert"
+        self._weather_action_status = f"✅ Historie korrigiert ({self.selected_history_room_name})"
+        await self._async_save_storage()
+        self.async_set_updated_data(self._build_snapshot())
+
+    async def async_delete_history_entry(self) -> None:
+        """Delete the selected reading entry (protected by history_unlock)."""
+        if not self.history_unlock:
+            self._weather_action_status = "Sicherheitssperre: Erst 'Historie entsperren' einschalten!"
+            self.async_set_updated_data(self._build_snapshot())
+            return
+
+        idx = next(
+            (i for i, h in enumerate(self.reading_history) if h["label"] == self.selected_history_label),
+            None,
         )
+        if idx is None:
+            self._weather_action_status = "Kein Historien-Eintrag gewählt"
+            self.async_set_updated_data(self._build_snapshot())
+            return
+
+        removed = self.reading_history.pop(idx)
+        if removed.get("is_legacy"):
+            # Clear legacy counter without wiping current meter readings
+            for room in self.rooms.values():
+                room.booking_count = 0
+                room.units_per_heating_hour = 0.0
+                room.calibrated_watts = 0.0
+                room.powercalc_correction_factor = 1.0
+        else:
+            self._recalculate_entire_history()
+
+        self.history_unlock = False
+        self.selected_history_label = self.reading_history[-1]["label"] if self.reading_history else ""
+        self._sync_history_correction_value()
+        self._weather_action_status = f"🗑️ Eintrag gelöscht & alles neu berechnet"
         await self._async_save_storage()
         self.async_set_updated_data(self._build_snapshot())
 
     def _recalculate_entire_history(self) -> None:
-        """Recompute deltas, costs, labels & Powercalc calibration from full reading history."""
         kwh_per_unit = float(self._opt(CONF_KWH_PER_UNIT, DEFAULT_KWH_PER_UNIT))
         prev_by_room = {rid: r.baseline_reading for rid, r in self.rooms.items()}
+        real_entries = [h for h in self.reading_history if not h.get("is_legacy")]
 
-        for idx, h in enumerate(self.reading_history, start=1):
+        for idx, h in enumerate(real_entries, start=1):
             u_price = float(h.get("unit_price", self._opt(CONF_UNIT_PRICE, DEFAULT_UNIT_PRICE)))
             tot_delta = 0.0
             tot_cost = 0.0
@@ -315,7 +388,7 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             h["label"] = new_lbl
 
         for room in self.rooms.values():
-            room.recalibrate_from_history(self.reading_history, kwh_per_unit)
+            room.recalibrate_from_history(real_entries, kwh_per_unit)
 
     # ---------------- Climate & Booking ----------------
 
@@ -369,6 +442,9 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._weather_action_status = "Keine neuen Zählerstände – Doppelklick ignoriert"
             self.async_set_updated_data(self._build_snapshot())
             return
+
+        # Remove synthetic legacy marker once first real reading is booked
+        self.reading_history = [h for h in self.reading_history if not h.get("is_legacy")]
 
         room_snaps: dict[str, Any] = {}
         tot_delta = 0.0
@@ -432,7 +508,6 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._weather_action_status = "Kein Tipp zum Ausblenden gewählt"
             self.async_set_updated_data(self._build_snapshot())
             return
-
         until = (dt_util.utcnow() + timedelta(days=14)).isoformat()
         self.snoozed_tips[tip["tip_key"]] = until
         self._weather_action_status = f"14 Tage ausgeblendet: {tip['label']}"
@@ -479,11 +554,7 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             svc = act.get("service", "climate.set_temperature")
             s_data = dict(act.get("data") or act.get("service_data") or {})
             act_ents = [act["entity_id"]] if act.get("entity_id") else entities
-
-            slot_actions = [
-                {"service": svc, "entity_id": ent, "service_data": dict(s_data)}
-                for ent in act_ents
-            ]
+            slot_actions = [{"service": svc, "entity_id": ent, "service_data": dict(s_data)} for ent in act_ents]
             rebuilt_slots.append({"start": start_s, "stop": stop_s, "actions": slot_actions})
 
         if 0 <= slot_idx < len(rebuilt_slots):
@@ -498,27 +569,19 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         try:
             await self.hass.services.async_call(
-                "scheduler",
-                "edit",
-                {
-                    "entity_id": s_eid,
-                    "weekdays": weekdays,
-                    "timeslots": rebuilt_slots,
-                    "repeat_type": "repeat",
-                },
+                "scheduler", "edit",
+                {"entity_id": s_eid, "weekdays": weekdays, "timeslots": rebuilt_slots, "repeat_type": "repeat"},
                 blocking=True,
             )
-            until = (dt_util.utcnow() + timedelta(days=21)).isoformat()
-            self.snoozed_tips[tip["tip_key"]] = until
+            self.snoozed_tips[tip["tip_key"]] = (dt_util.utcnow() + timedelta(days=21)).isoformat()
             self._weather_action_status = f"✅ Übernommen: {tip['label']}"
             await self._async_save_storage()
         except Exception as err:  # noqa: BLE001
-            _LOGGER.warning("Scheduler-Tipp fehlgeschlagen: %s", err)
             self._weather_action_status = f"Fehler bei scheduler.edit: {err}"
 
         self.async_set_updated_data(self._build_snapshot())
 
-    # ---------------- Weather & Live Schedules ----------------
+    # ---------------- Weather & Schedules ----------------
 
     async def _update_weather_forecast(self, now_utc: datetime, fallback_temp: float) -> None:
         if self._last_forecast_fetch and (now_utc - self._last_forecast_fetch).total_seconds() < 900:
@@ -528,18 +591,14 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         weather_ids = self.hass.states.async_entity_ids("weather")
         if not weather_ids:
             self._forecast_temp = fallback_temp
-            self._forecast_summary = f"{fallback_temp:.1f} °C (kein Wetterdienst)"
+            self._forecast_summary = f"{fallback_temp:.1f} °C"
             return
 
         w_ent = "weather.forecast_home" if "weather.forecast_home" in weather_ids else weather_ids[0]
         try:
             resp = await self.hass.services.async_call(
-                "weather",
-                "get_forecasts",
-                {"type": "hourly"},
-                target={"entity_id": w_ent},
-                blocking=True,
-                return_response=True,
+                "weather", "get_forecasts", {"type": "hourly"},
+                target={"entity_id": w_ent}, blocking=True, return_response=True,
             )
             fc_list = (resp or {}).get(w_ent, {}).get("forecast", [])
             if fc_list:
@@ -549,11 +608,9 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if temps:
                     self._forecast_temp = round(sum(temps) / len(temps), 1)
                     local_h = dt_util.as_local(now_utc).hour
-                    self._forecast_sunny = (8 <= local_h <= 16) and any(
-                        c in ("sunny", "partlycloudy") for c in conds
-                    )
+                    self._forecast_sunny = (8 <= local_h <= 16) and any(c in ("sunny", "partlycloudy") for c in conds)
                     cond_txt = "sonnig" if self._forecast_sunny else (conds[0] if conds else "normal")
-                    self._forecast_summary = f"{self._forecast_temp:.1f} °C nächste 3h ({cond_txt})"
+                    self._forecast_summary = f"{self._forecast_temp:.1f} °C 3h ({cond_txt})"
                     return
         except Exception as err:
             _LOGGER.debug("Wettervorhersage Fehler: %s", err)
@@ -577,7 +634,6 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 ]
                 raw_slots = attrs.get("timeslots") or []
                 raw_actions = attrs.get("actions") or []
-
                 if not target_climates:
                     for act in raw_actions:
                         e_id = act.get("entity_id")
@@ -624,21 +680,14 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     "next_trigger_raw": str(nxt_raw) if nxt_raw else None,
                     "next_trigger_str": nxt_str,
                 }
-
                 for c_id in set(target_climates):
                     result.setdefault(c_id, []).append(entry)
         except Exception as err:
-            _LOGGER.debug("Fehler beim Lesen der Scheduler-Pläne: %s", err)
-
+            _LOGGER.debug("Scheduler Fehler: %s", err)
         return result
 
     def _estimate_powercalc_watts(
-        self,
-        room: RoomMLState,
-        hvac_mode: str,
-        target_t: float | None,
-        indoor_t: float | None,
-        outdoor_t: float,
+        self, room: RoomMLState, hvac_mode: str, target_t: float | None, indoor_t: float | None, outdoor_t: float
     ) -> float:
         if room.powercalc_entity:
             pc_st = self.hass.states.get(room.powercalc_entity)
@@ -664,10 +713,7 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         return round(max(0.0, min(max_w, grundlast + aufheizlast)))
 
     async def _apply_adaptive_weather_preheat(
-        self,
-        live_schedules: dict[str, list[dict[str, Any]]],
-        now_utc: datetime,
-        outdoor_t: float,
+        self, live_schedules: dict[str, list[dict[str, Any]]], now_utc: datetime, outdoor_t: float
     ) -> None:
         if not self.adaptive_weather_enabled:
             return
@@ -678,7 +724,6 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         for rid, room in self.rooms.items():
             if 4 <= local_hour < 8 and ("ess" in room.name.lower() or "oben" in room.name.lower()):
                 continue
-
             st = self.hass.states.get(room.climate_entity)
             if not st or st.state != "heat":
                 continue
@@ -699,40 +744,43 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 slots = sched.get("slots") or []
                 if not nxt_raw or nxt_slot_idx is None or nxt_slot_idx >= len(slots):
                     continue
-
                 nxt_dt = dt_util.parse_datetime(nxt_raw)
                 if not nxt_dt:
                     continue
                 mins_until = (nxt_dt - now_utc).total_seconds() / 60.0
                 if not (1.0 <= mins_until <= 45.0):
                     continue
-
                 nxt_temp = slots[nxt_slot_idx].get("temp")
                 if nxt_temp is None or (nxt_temp - cur_target) < 1.0 or (nxt_temp - indoor_t) < 0.5:
                     continue
 
-                needed_min = room.predicted_preheat_minutes(
-                    indoor_t, nxt_temp, fc_temp, self._forecast_sunny
-                )
+                needed_min = room.predicted_preheat_minutes(indoor_t, nxt_temp, fc_temp, self._forecast_sunny)
                 if mins_until <= needed_min and self._preheated_triggers.get(rid) != nxt_raw:
                     self._preheated_triggers[rid] = nxt_raw
-                    self._weather_action_status = (
-                        f"{room.name}: {round(mins_until)}m vorgeheizt auf {nxt_temp}°C (Prognose {fc_temp:.1f}°C)"
-                    )
+                    self._weather_action_status = f"{room.name}: {round(mins_until)}m vorgeheizt auf {nxt_temp}°C"
                     await self.hass.services.async_call(
-                        "climate",
-                        "set_temperature",
-                        {"entity_id": room.climate_entity, "temperature": nxt_temp},
-                        blocking=False,
+                        "climate", "set_temperature",
+                        {"entity_id": room.climate_entity, "temperature": nxt_temp}, blocking=False,
                     )
 
     async def _async_update_data(self) -> dict[str, Any]:
         now_utc = dt_util.utcnow()
+        local_now = dt_util.as_local(now_utc)
+        day_str = local_now.strftime("%Y-%m-%d")
+        month_str = local_now.strftime("%Y-%m")
+        if day_str != self.current_day_str:
+            self.current_day_str = day_str
+            self.daily_units_acc = 0.0
+        if month_str != self.current_month_str:
+            self.current_month_str = month_str
+            self.monthly_units_acc = 0.0
+
         dt_sec = max(1.0, min(180.0, (now_utc - self._last_tick).total_seconds()))
         self._last_tick = now_utc
         dt_min = dt_sec / 60.0
         outdoor_t = self._get_outdoor_temp()
-        cur_hour_str = f"{dt_util.as_local(now_utc).hour:02d}"
+        cur_hour_str = f"{local_now.hour:02d}"
+        kwh_per_unit = float(self._opt(CONF_KWH_PER_UNIT, DEFAULT_KWH_PER_UNIT))
 
         if not any(r.co2_entity or r.humidity_entity for r in self.rooms.values()):
             self._discover_air_sensors()
@@ -757,7 +805,6 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     target_t = None
 
                 pc_watts = self._estimate_powercalc_watts(room, st.state, target_t, indoor_t, outdoor_t)
-                room.powercalc_kwh_since_booking += (pc_watts * dt_sec) / 3_600_000.0
 
                 is_heating = pc_watts > 10.0
                 is_heating_up = (
@@ -778,14 +825,7 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 else:
                     room.window_open_minutes = 0.0
 
-                if is_heating:
-                    room.heating_seconds_since_booking += dt_sec
-                    room.heating_seconds_total += dt_sec
-
-                if st.state == "heat" and not win_open and indoor_t is not None and target_t is not None:
-                    if (target_t - indoor_t) >= 0.8:
-                        room.underheat_minutes_week += dt_min
-
+                obs_slope: float | None = None
                 if indoor_t is not None:
                     if win_open:
                         if room.window_open_start_temp is None:
@@ -813,19 +853,46 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         room.last_temp = indoor_t
                         room.last_temp_ts = now_utc.isoformat()
 
-                    if is_heating_up and not win_open and obs_slope is not None and obs_slope < -0.15:
+                    # Detect dead boiler / stopped heating (cooling despite heat demand)
+                    if is_heating_up and not win_open and obs_slope is not None and obs_slope < -0.10:
                         if target_t is not None and (target_t - indoor_t) >= 0.5:
+                            room.boiler_off_streak_min += dt_min
                             room.boiler_off_minutes_week += dt_min
                             if not isinstance(room.boiler_off_hours, dict):
                                 room.boiler_off_hours = {}
                             room.boiler_off_hours[cur_hour_str] = (
                                 room.boiler_off_hours.get(cur_hour_str, 0) + round(dt_min)
                             )
+                            if room.boiler_off_streak_min >= 15.0:
+                                room.boiler_currently_off = True
+                    else:
+                        room.boiler_off_streak_min = 0.0
+                        room.boiler_currently_off = False
 
                     room.train_physics_step(
                         now_utc, indoor_t, outdoor_t, is_heating_up, is_cooling_off,
                         win_open, self._forecast_sunny, obs_slope,
                     )
+
+                # Stop counting units/kWh whenever thermostat is off OR central boiler is asleep
+                if is_heating and not room.boiler_currently_off:
+                    dt_kwh = (pc_watts * dt_sec) / 3_600_000.0
+                    room.powercalc_kwh_since_booking += dt_kwh
+                    room.heating_seconds_since_booking += dt_sec
+                    room.heating_seconds_total += dt_sec
+
+                    # Adaptive live unit estimate: use calibrated rate once available, else Powercalc kWh
+                    if room.units_per_heating_hour > 0:
+                        inc_units = (dt_sec / 3600.0) * room.units_per_heating_hour
+                    else:
+                        inc_units = (dt_kwh * room.powercalc_correction_factor) / max(0.5, kwh_per_unit)
+                    self.daily_units_acc += inc_units
+                    self.monthly_units_acc += inc_units
+
+                if st.state == "heat" and not win_open and indoor_t is not None and target_t is not None:
+                    if (target_t - indoor_t) >= 0.8:
+                        room.underheat_minutes_week += dt_min
+
                 room.take_ml_snapshot(now_utc)
             except Exception as err:
                 _LOGGER.debug("Fehler Raum-Update %s: %s", room.name, err)
@@ -873,6 +940,7 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _build_snapshot(self, live_schedules: dict[str, list[dict[str, Any]]] | None = None) -> dict[str, Any]:
         now_utc = dt_util.utcnow()
+        local_now = dt_util.as_local(now_utc)
         outdoor_t = self._get_outdoor_temp()
         fc_temp = self._forecast_temp if self._forecast_temp is not None else outdoor_t
         unit_price = float(self._opt(CONF_UNIT_PRICE, DEFAULT_UNIT_PRICE))
@@ -880,12 +948,12 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         monthly_prepay = float(self._opt(CONF_MONTHLY_PREPAYMENT, DEFAULT_MONTHLY_PREPAYMENT))
         kwh_per_unit = float(self._opt(CONF_KWH_PER_UNIT, DEFAULT_KWH_PER_UNIT))
         reminder_days = int(self._opt(CONF_REMINDER_DAYS, DEFAULT_REMINDER_DAYS))
-        day_of_year = max(1, now_utc.timetuple().tm_yday)
+        day_of_year = max(1, local_now.timetuple().tm_yday)
+        days_in_month = calendar.monthrange(local_now.year, local_now.month)[1]
 
         if live_schedules is None:
             live_schedules = self._get_live_schedules_by_climate()
 
-        # Expire old snoozes (>14d)
         self.snoozed_tips = {
             k: v for k, v in self.snoozed_tips.items()
             if (dt := dt_util.parse_datetime(v)) is not None and dt > now_utc
@@ -899,6 +967,7 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         room_data: dict[str, dict[str, Any]] = {}
         airing_needed = False
         airing_done_alerts: dict[str, str] = {}
+        any_actively_heating = False
 
         for rid, room in self.rooms.items():
             try:
@@ -912,6 +981,19 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     indoor_t = float(st.attributes.get("current_temperature")) if st else 20.0
                 except (TypeError, ValueError):
                     indoor_t = 20.0
+                try:
+                    target_t = float(st.attributes.get("temperature")) if st else 18.0
+                except (TypeError, ValueError):
+                    target_t = 18.0
+
+                pc_watts = self._estimate_powercalc_watts(room, st.state if st else "off", target_t, indoor_t, outdoor_t)
+                if room.boiler_currently_off:
+                    r_heat_state = "💤"
+                elif pc_watts > 10.0:
+                    r_heat_state = "🔥"
+                    any_actively_heating = True
+                else:
+                    r_heat_state = "⏸️"
 
                 win_ids = room.window_entities or ([room.window_entity] if room.window_entity else [])
                 win_open = any(
@@ -969,7 +1051,11 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     else room.last_booked_reading
                 )
                 live_hours = room.heating_seconds_since_booking / 3600.0
-                live_est = live_hours * room.units_per_heating_hour if room.units_per_heating_hour > 0 else 0.0
+                if room.units_per_heating_hour > 0:
+                    live_est = live_hours * room.units_per_heating_hour
+                else:
+                    live_est = (room.powercalc_kwh_since_booking * room.powercalc_correction_factor) / max(0.5, kwh_per_unit)
+
                 room_total_units = yearly_units + live_est
                 room_cost_eur = round(room_total_units * unit_price, 2)
                 room_costs_for_rank.append((room_cost_eur, room.name, room.last_period_efficiency))
@@ -1009,7 +1095,9 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 min_t = f"{room.learned_min_temp:.1f}" if room.learned_min_temp is not None else "–"
                 max_t = f"{room.learned_max_temp:.1f}" if room.learned_max_temp is not None else "–"
 
-                cost_rows.append(f"| **{room.name}** | {round(room_total_units)} | {room_cost_eur:.2f} € | {live_hours:.1f}h |")
+                cost_rows.append(
+                    f"| {r_heat_state} **{room.name}** | {round(room_total_units)} | {room_cost_eur:.2f} € | {live_hours:.1f}h |"
+                )
                 ml_rows.append(f"| **{room.name}** | {prog}% ({acc}%) | {insul} | {preheat}m | {min_t}/{max_t} |")
                 powercalc_rows.append(f"| **{room.name}** | {pc_cur} | **{pc_target}** | {room.powercalc_kwh_since_booking:.1f} kWh |")
 
@@ -1054,13 +1142,42 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         avg_accuracy = round(total_accuracy / num_rooms)
         total_units = total_units_booked + total_live_units
 
+        # Adaptive Daily, Monthly & VDI-2067 Annual Forecast
+        m_idx = local_now.month - 1
+        fixed_today = monthly_fixed / days_in_month
+        fixed_month = monthly_fixed * (local_now.day / days_in_month)
         fixed_ytd = monthly_fixed * (day_of_year / 30.4375)
         prepaid_ytd = monthly_prepay * (day_of_year / 30.4375)
-        total_consumption_eur = max(0.01, sum(c for c, _, _ in room_costs_for_rank))
+
+        cost_today = round((self.daily_units_acc * unit_price) + fixed_today, 2)
+        cost_month = round((self.monthly_units_acc * unit_price) + fixed_month, 2)
         cost_ytd = round((total_units * unit_price) + fixed_ytd, 2)
         balance_ytd = round(prepaid_ytd - cost_ytd, 2)
-        annual_forecast = round((cost_ytd / day_of_year) * 365.0, 2)
 
+        vdi_passed = sum(VDI_MONTHLY_WEIGHTS[:m_idx]) + (VDI_MONTHLY_WEIGHTS[m_idx] * (local_now.day / days_in_month))
+        vdi_passed = max(10.0, vdi_passed)
+        if total_units > 0:
+            annual_consumption_est = (total_units * unit_price) * (1000.0 / vdi_passed)
+        else:
+            month_proj_units = (self.monthly_units_acc / max(1, local_now.day)) * days_in_month
+            annual_consumption_est = (month_proj_units * unit_price) * (1000.0 / max(13.0, VDI_MONTHLY_WEIGHTS[m_idx]))
+        annual_forecast = round(annual_consumption_est + (12.0 * monthly_fixed), 2)
+
+        real_bookings = sum(1 for h in self.reading_history if not h.get("is_legacy"))
+        calib_source = f"Kalibriert ({real_bookings} Ablesung)" if real_bookings > 0 else "Powercalc-Schätzung"
+        heat_state_txt = "🔥 Aktiv" if any_actively_heating else "⏸️ Alle aus / Spar"
+
+        period_md = (
+            "| Zeitraum | Verbrauch | Fixkosten | Gesamt |\n"
+            "| :--- | :---: | :---: | :---: |\n"
+            f"| **Heute** | {self.daily_units_acc:.1f} Einh. ({self.daily_units_acc * unit_price:.2f} €) | {fixed_today:.2f} € | **{cost_today:.2f} €** |\n"
+            f"| **Monat** | {self.monthly_units_acc:.1f} Einh. ({self.monthly_units_acc * unit_price:.2f} €) | {fixed_month:.2f} € | **{cost_month:.2f} €** |\n"
+            f"| **Jahr bisher** | {total_units:.0f} Einh. ({total_units * unit_price:.2f} €) | {fixed_ytd:.2f} € | **{cost_ytd:.2f} €** |\n"
+            f"| **VDI-Jahresprognose** | – | {12 * monthly_fixed:.0f} € | **{annual_forecast:.2f} €** |\n\n"
+            f"Datenbasis: `{calib_source}` · Heizbetrieb: `{heat_state_txt}`"
+        )
+
+        total_consumption_eur = max(0.01, sum(c for c, _, _ in room_costs_for_rank))
         eff_rows = ["| Raum | Anteil | Spar (-1°C/Mon) | Effizienz |", "| :--- | :---: | :---: | :---: |"]
         for r_eur, r_name, r_eff in sorted(room_costs_for_rank, reverse=True):
             share = round((r_eur / total_consumption_eur) * 100)
@@ -1081,7 +1198,7 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 )
             history_md = "\n".join(hist_rows)
         else:
-            history_md = "Noch keine Verbuchungen vorhanden. Nach deiner ersten Ablesung erscheint hier die komplette Historie."
+            history_md = "Noch keine Verbuchungen vorhanden."
 
         cost_table = "| Raum | Einh. | Kosten | Aktiv |\n| :--- | :---: | :---: | :---: |\n" + "\n".join(cost_rows)
         ml_table = "| Raum | Lern (Treffer) | Dämm | +2°C | Min/Max |\n| :--- | :---: | :---: | :---: | :---: |\n" + "\n".join(ml_rows)
@@ -1090,13 +1207,15 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         if not all_tips:
             all_tips = [
-                "🟢 Noch keine statistisch sicheren Abweichungen erkannt (Tipps erscheinen erst bei hoher Modell-Sicherheit, ohne vorschnelles Raten)."
+                "🟢 Noch keine statistisch sicheren Abweichungen erkannt (Tipps erscheinen erst bei hoher Modell-Sicherheit)."
             ]
 
         sched_md = "\n\n---\n\n".join(schedule_blocks) if schedule_blocks else "Keine aktiven Scheduler-Pläne gefunden."
         next_tip_summary = f"{len(actionable_tips)} qualifizierte(r) Tipp(s)" if actionable_tips else "Kein offener Tipp"
 
         return {
+            "cost_today": cost_today,
+            "cost_month": cost_month,
             "total_units": round(total_units, 1),
             "cost_ytd": cost_ytd,
             "balance_ytd": balance_ytd,
@@ -1113,6 +1232,7 @@ class HeatingCopilotCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "tip_options": tip_labels or ["Keine offenen Tipps"],
             "history_options": history_labels or ["Noch keine Historie"],
             "room_options": [r.name for r in self.rooms.values()],
+            "period_overview_markdown": period_md,
             "history_markdown": history_md,
             "tips_markdown": "\n\n".join(all_tips),
             "cost_table": cost_table,
