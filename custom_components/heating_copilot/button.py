@@ -1,4 +1,4 @@
-"""Button platform for booking readings, tip actions, history edits & ML resets."""
+"""Button platform for booking readings, tip actions, history edits/deletes & resets."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ async def async_setup_entry(
             ApplySelectedTipButton(coordinator, entry),
             SnoozeSelectedTipButton(coordinator, entry),
             ApplyHistoryCorrectionButton(coordinator, entry),
+            DeleteHistoryEntryButton(coordinator, entry),
             ResetHoursButton(coordinator, entry),
             ResetAllButton(coordinator, entry),
         ]
@@ -90,6 +91,18 @@ class ApplyHistoryCorrectionButton(BaseCopilotButton):
 
     async def async_press(self) -> None:
         await self.coordinator.async_apply_history_correction()
+
+
+class DeleteHistoryEntryButton(BaseCopilotButton):
+    _attr_name = "Historie Eintrag loeschen"
+    _attr_icon = "mdi:database-remove"
+
+    def __init__(self, coordinator: HeatingCopilotCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_delete_history_entry"
+
+    async def async_press(self) -> None:
+        await self.coordinator.async_delete_history_entry()
 
 
 class ResetHoursButton(BaseCopilotButton):
