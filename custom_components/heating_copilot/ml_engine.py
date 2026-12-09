@@ -158,6 +158,8 @@ class RoomMLState:
     last_temp_ts: str | None = None
     window_open_start_temp: float | None = None
     window_open_minutes: float = 0.0
+    boiler_currently_off: bool = False
+    boiler_off_streak_min: float = 0.0
 
     @property
     def profile(self) -> str:
@@ -724,4 +726,7 @@ class RoomMLState:
         filtered.setdefault("boiler_off_minutes_week", 0.0)
         filtered.setdefault("window_entities", [])
         filtered.setdefault("ml_snapshots", [])
+        filtered.setdefault("boiler_currently_off", False)
+        filtered.setdefault("boiler_off_streak_min", 0.0)
         return cls(**filtered)
+
