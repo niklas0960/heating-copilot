@@ -119,7 +119,13 @@ views:
             title: Transparentes Lernprotokoll (Warum X %?)
             content: >
               {{ state_attr('sensor.heating_copilot_heizkosten_bisher', 'ml_detail_markdown') or 'Sammle Daten...' }}
-
+          - type: tile
+            entity: switch.heating_copilot_adaptiver_wetter_vorlauf
+            name: Adaptiver Wetter-Vorlauf
+            color: cyan
+          - type: tile
+            entity: sensor.heating_copilot_wetter_vorlauf_status
+            name: Wetter-Vorsteuerung
       - type: grid
         cards:
           - type: heading
