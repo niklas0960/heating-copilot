@@ -1,4 +1,4 @@
-"""Coordinator v2.4: Auto-Rollover, flexible Archiv-Imports, Overflow-safe History."""
+"""Coordinator v2.2: Auto-Rollover, flexible Archiv-Imports, Overflow-safe History."""
 
 from __future__ import annotations
 
