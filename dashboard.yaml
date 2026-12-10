@@ -154,9 +154,7 @@ views:
               title: Einheiten pro Raum (Archiv)
             filter:
               include:
-                - integration: heating_copilot
-                  domain: number
-                  entity_id: '*archiv_einheiten*'
+                - entity_id: /archiv_einheiten/
             sort:
               method: friendly_name
           - type: custom:auto-entities
@@ -165,9 +163,7 @@ views:
               title: Kosten € pro Raum (Archiv)
             filter:
               include:
-                - integration: heating_copilot
-                  domain: number
-                  entity_id: '*archiv_kosten*'
+                - entity_id: /archiv_kosten/
             sort:
               method: friendly_name
           - type: button
@@ -195,6 +191,39 @@ views:
               action: toggle
               confirmation:
                 text: Diesen Archiv-Eintrag endgültig löschen?
+          - type: heading
+            heading: 🗑️ Historie korrigieren/löschen
+            heading_style: title
+            icon: mdi:database-edit
+          - type: entities
+            entities:
+              - entity: select.heating_copilot_historie_eintrag
+                name: Ablesung wählen
+              - entity: select.heating_copilot_historie_raum
+                name: Raum wählen
+              - entity: number.heating_copilot_historie_korrekturwert
+                name: Korrigierter Zählerstand
+          - type: button
+            entity: button.heating_copilot_historie_korrektur_anwenden
+            name: Korrektur anwenden
+            icon: mdi:content-save-edit
+            show_state: false
+            tap_action:
+              action: toggle
+              confirmation:
+                text: >-
+                  Diesen Zählerwert korrigieren und alle Folgekosten neu
+                  berechnen?
+          - type: button
+            entity: button.heating_copilot_historie_eintrag_loeschen
+            name: Ausgewählten Historien-Eintrag löschen
+            icon: mdi:database-remove
+            color: red
+            show_state: false
+            tap_action:
+              action: toggle
+              confirmation:
+                text: Diesen Ablese-Eintrag endgültig löschen?
   - title: KI-Modell & Raumklima
     path: ml-gehirn
     icon: mdi:brain
